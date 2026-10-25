@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import L from "leaflet";
 import type { FireDetection } from "./lib/firms";
 import type { MapPlace, SavedRoute } from "./lib/household";
-import { PRIMARY_ROUTE, addFires, createMap, destinationIcon, escapeHtml, homeIcon } from "./lib/mapBase";
+import { PRIMARY_ROUTE, addFires, createMap, destinationIcon, destroyMap, escapeHtml, homeIcon } from "./lib/mapBase";
 
 type Props = {
   home: MapPlace;
@@ -29,7 +29,16 @@ export default function LocalFireMap({ home, approximate, destination, route, fi
     const m = createMap(container.current, { scrollWheelZoom: false, zoomControl: true, attributionControl: true });
     layer.current = L.layerGroup().addTo(m);
     map.current = m;
-    return () => { m.remove(); map.current = null; layer.current = null; };
+    // Leaflet measures its box once; re-measure when the layout around it changes size,
+    // otherwise part of the map stays gray with no tiles. React detaches the element before
+    // running cleanup, so skip detached or zero-size boxes: redrawing a map that's about to
+    // be removed makes Leaflet's canvas renderer throw.
+    const resize = new ResizeObserver(() => {
+      const el = container.current;
+      if (map.current === m && el?.isConnected && el.clientWidth && el.clientHeight) m.invalidateSize({ pan: false });
+    });
+    resize.observe(container.current);
+    return () => { resize.disconnect(); destroyMap(m); map.current = null; layer.current = null; };
   }, []);
 
   // Redraw everything when any input changes; there are only a handful of shapes.

@@ -3,7 +3,7 @@ import L from "leaflet";
 import type { FireDetection } from "./lib/firms";
 import type { MapPlace } from "./lib/household";
 import type { LatLng, RoutePlan } from "./lib/geo";
-import { BACKUP_ROUTE, INACTIVE_ROUTE, PRIMARY_ROUTE, addFires, createMap, destinationIcon, escapeHtml, homeIcon } from "./lib/mapBase";
+import { BACKUP_ROUTE, INACTIVE_ROUTE, PRIMARY_ROUTE, addFires, createMap, destinationIcon, destroyMap, escapeHtml, homeIcon } from "./lib/mapBase";
 
 export type PickTarget = "home" | "destination";
 
@@ -46,7 +46,16 @@ export default function EvacuationMap({ home, destination, plan, active, fires, 
       if (target) pick(target, e.latlng.lat, e.latlng.lng);
     });
     map.current = m;
-    return () => { m.remove(); map.current = null; layers.current = null; };
+    // Leaflet measures its box once; re-measure when the layout around it changes size,
+    // otherwise part of the map stays gray with no tiles. React detaches the element before
+    // running cleanup, so skip detached or zero-size boxes: redrawing a map that's about to
+    // be removed makes Leaflet's canvas renderer throw.
+    const resize = new ResizeObserver(() => {
+      const el = container.current;
+      if (map.current === m && el?.isConnected && el.clientWidth && el.clientHeight) m.invalidateSize({ pan: false });
+    });
+    resize.observe(container.current);
+    return () => { resize.disconnect(); destroyMap(m); map.current = null; layers.current = null; };
   }, []);
 
   // Crosshair cursor while waiting for a click to place a pin.

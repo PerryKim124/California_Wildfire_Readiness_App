@@ -21,10 +21,29 @@ export const BASEMAP_OPTIONS: L.TileLayerOptions = {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
 };
 
-/** A Leaflet map with the app's basemap and OpenStreetMap/NASA attribution. */
+// Leaflet 1.9 finishes an animated zoom with a timer that map.remove() doesn't cancel, so
+// removing a map mid-zoom (e.g. leaving the page right after zooming) throws when the timer
+// fires. Maps created here track in-flight zooms, and destroyMap waits for one to finish.
+const zooming = new WeakSet<L.Map>();
+
+/** Removes a map created by createMap, after any zoom animation in progress (~0.25 s). */
+export function destroyMap(map: L.Map, beforeRemove?: () => void) {
+  const destroy = () => { beforeRemove?.(); map.remove(); };
+  if (zooming.has(map)) map.once("zoomend", destroy);
+  else destroy();
+}
+
+/**
+ * A Leaflet map with the app's basemap and OpenStreetMap/NASA attribution. These maps draw
+ * only a few shapes, so they use Leaflet's default SVG renderer: its canvas renderer can run a
+ * queued redraw after the map is destroyed when a map is created and torn down in quick
+ * succession (as React StrictMode does), which throws. The Wildfire Risk map, which can draw
+ * thousands of detections, keeps canvas.
+ */
 export function createMap(container: HTMLElement, options: L.MapOptions = {}) {
-  const map = L.map(container, { preferCanvas: true, minZoom: 5, ...options });
+  const map = L.map(container, { minZoom: 5, ...options });
   L.tileLayer(BASEMAP_URL, BASEMAP_OPTIONS).addTo(map);
+  map.on("zoomanim", () => zooming.add(map)).on("zoomend", () => zooming.delete(map));
   map.attributionControl.addAttribution('Fires: <a href="https://firms2.modaps.eosdis.nasa.gov/usfs/">NASA FIRMS</a>');
   return map;
 }

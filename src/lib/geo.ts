@@ -14,6 +14,9 @@ export type Place = { label: string; lat: number; lng: number };
 /** [latitude, longitude], the order Leaflet uses. */
 export type LatLng = [number, number];
 
+/** One turn-by-turn instruction, e.g. "Turn left onto Midland Road", then drive `miles`. */
+export type RouteStep = { text: string; miles: number };
+
 export type Route = {
   coords: LatLng[];
   meters: number;
@@ -22,6 +25,8 @@ export type Route = {
   roads: string[];
   /** Waypoint the route was forced through (backup routes only), for navigation links. */
   via: LatLng | null;
+  /** Turn-by-turn directions, kept with saved plans so they work offline and in print. */
+  steps: RouteStep[];
 };
 
 export type RoutePlan = {
@@ -142,12 +147,56 @@ export function simplifyLine(line: LatLng[], maxPoints = 150): LatLng[] {
 
 // ---- routing ----------------------------------------------------------------
 
+type OsrmStep = { name: string; ref?: string; distance: number; maneuver: { type: string; modifier?: string; exit?: number } };
 type OsrmRoute = {
   distance: number;
   duration: number;
   geometry: { coordinates: [number, number][] };
-  legs: { steps: { name: string; ref?: string; distance: number }[] }[];
+  legs: { steps: OsrmStep[] }[];
 };
+
+// Plain-English instruction for one OSRM step. OSRM describes maneuvers as a type
+// ("turn", "fork", "off ramp", ...) plus a direction modifier ("slight left", ...).
+function stepText(step: OsrmStep): string {
+  const road = step.name && step.ref ? `${step.name} (${step.ref})` : step.name || step.ref || "";
+  const onto = road ? ` onto ${road}` : "";
+  const mod = step.maneuver.modifier ?? "";
+  const side = mod.includes("left") ? "left" : mod.includes("right") ? "right" : "straight";
+  switch (step.maneuver.type) {
+    case "depart": return road ? `Start on ${road}` : "Start driving";
+    case "arrive": return "Arrive at your destination";
+    case "merge": return `Merge${onto}`;
+    case "on ramp": return `Take the ramp${onto}`;
+    case "off ramp": return `Take the exit${road ? ` toward ${road}` : ""}`;
+    case "fork": return `Keep ${side} at the fork${onto}`;
+    case "roundabout": case "rotary": return `At the roundabout, take ${step.maneuver.exit ? `exit ${step.maneuver.exit}` : "the exit"}${onto}`;
+    case "end of road": return `At the end of the road, turn ${side}${onto}`;
+    case "continue": case "new name": return road ? `Continue onto ${road}` : "Continue";
+    default:
+      if (mod === "uturn") return `Make a U-turn${onto}`;
+      if (side === "straight") return `Continue straight${onto}`;
+      return `Turn ${mod}${onto}`;
+  }
+}
+
+// Directions list: skips zero-length unnamed steps and folds "continue onto the same road"
+// into the step before it, so the list reads like what a driver actually does.
+function routeSteps(route: OsrmRoute): RouteStep[] {
+  const steps: (RouteStep & { road: string; type: string })[] = [];
+  for (const s of route.legs.flatMap((l) => l.steps)) {
+    const miles = s.distance * MILES_PER_METER, road = s.name || s.ref || "";
+    const prev = steps[steps.length - 1];
+    const continuing = s.maneuver.type === "new name" || s.maneuver.type === "continue";
+    if (prev && continuing && road && road === prev.road) { prev.miles += miles; continue; }
+    if (s.maneuver.type !== "arrive" && s.maneuver.type !== "depart" && miles < 0.01 && !road) continue;
+    steps.push({ text: stepText(s), miles, road, type: s.maneuver.type });
+  }
+  // A backup route is forced through a detour waypoint, which OSRM reports as an extra
+  // arrive/depart pair mid-route; only the first departure and the final arrival are real.
+  return steps
+    .filter((s, i) => (s.type !== "arrive" || i === steps.length - 1) && (s.type !== "depart" || i === 0))
+    .map(({ text, miles }) => ({ text, miles: +miles.toFixed(2) }));
+}
 
 // Road names ranked by how far the route travels on each, so the summary names the
 // highways people will recognize rather than the first side street.
@@ -161,7 +210,7 @@ function mainRoads(route: OsrmRoute) {
 }
 
 function toRoute(r: OsrmRoute, via: LatLng | null): Route {
-  return { coords: r.geometry.coordinates.map(([lng, lat]) => [lat, lng]), meters: r.distance, seconds: r.duration, roads: mainRoads(r), via };
+  return { coords: r.geometry.coordinates.map(([lng, lat]) => [lat, lng]), meters: r.distance, seconds: r.duration, roads: mainRoads(r), via, steps: routeSteps(r) };
 }
 
 async function osrm(points: LatLng[], alternatives: boolean, signal?: AbortSignal): Promise<OsrmRoute[]> {

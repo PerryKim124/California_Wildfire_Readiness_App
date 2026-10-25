@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, loadProgress, saveProgress } from "./lib/supabase";
 import { CurrentUserContext, FALLBACK_NAME, possessive, useCurrentUser, userFromSession } from "./lib/currentUser";
 import {
   ALL_RESOURCES, CA_COUNTIES, CONTACT_KINDS, HouseholdContext, MEMBER_TYPES, OWNER_ID, PET_CHECKS, PET_SPECIES, RESOURCE_CATALOG, ROLES, VEHICLE_POWER,
-  analyzeHousehold, countyLabel, demoProfile, emptyProfile, initials, loadHousehold, locationLong, locationShort, memberLabel, newId, newPet, petScore, plural, saveHousehold, useHousehold,
-  type Contact, type ContactKind, type HouseholdProfile, type MapPlace, type Member, type MemberType, type Pet, type ResourceStatus, type SaveState, type SavedRoute, type Vehicle,
+  MAX_EVAC_PLANS, activeEvacPlan, analyzeHousehold, countyLabel, demoProfile, emptyProfile, initials, loadHousehold, locationLong, locationShort, memberLabel, newEvacPlan, newId, newPet, petScore, plural, saveHousehold, savedEvacPlans, useHousehold,
+  type Contact, type ContactKind, type EvacPlan, type EvacuationMap as EvacuationState, type HouseholdProfile, type MapPlace, type Member, type MemberType, type Pet, type ResourceStatus, type SaveState, type SavedRoute, type Vehicle,
 } from "./lib/household";
 import { ADVISOR_QUESTIONS, QUESTION_BY_ID, matchQuestion, type AdvisorAnswer, type AdvisorQuestion } from "./lib/advisor";
 import { ALERTS, EVACUATION_STEPS, MYTHS, SCENARIOS, bagItems, shuffle } from "./lib/games";
 import logo from "./assets/CAReady128x.png";
-import Auth from "./Auth";
+import Auth, { NewPasswordForm, ResetPassword } from "./Auth";
 import FireMap from "./FireMap";
 import FireHistoryPanel from "./FireHistory";
+import { MONTHS, MONTHS_LONG, inSeason, loadFireHistory, summarize, type FireSeason, type HistorySummary } from "./lib/fireHistory";
+import { BANDS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain, syncPlanRecord, todayISO, type Readiness, type TaskCategory, type TaskState } from "./lib/readiness";
 import EvacuationMap, { type PickTarget } from "./EvacuationMap";
 import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
@@ -76,19 +78,6 @@ const nav = [
   ["Preparedness Report", "file"], ["Settings", "settings"],
 ] as [string, IconName][];
 
-const scoreParts = [
-  ["Evacuation Plan", 18, 25], ["Emergency Supplies", 15, 20], ["Transportation", 12, 15],
-  ["Communication Plan", 10, 15], ["Household Needs", 8, 10], ["Pets", 4, 5],
-  ["Important Documents", 3, 5], ["Training & Knowledge", 2, 5],
-] as const;
-
-const recommendations = [
-  { title: "Create an evacuation plan", points: 8, time: "20 min", level: "High priority", why: "A shared plan reduces delays when every minute matters.", source: "CAL FIRE" },
-  { title: "Prepare a 72-hour emergency kit", points: 6, time: "45 min", level: "Medium effort", why: "Essential supplies support your household during evacuation.", source: "Cal OES" },
-  { title: "Add an out-of-area contact", points: 4, time: "5 min", level: "Quick win", why: "Local networks may be unavailable during a major incident.", source: "FEMA" },
-  { title: "Create a pet evacuation plan", points: 3, time: "15 min", level: "Quick win", why: "Carriers and medication need to be ready before a warning.", source: "Ready.gov" },
-];
-
 function ScoreRing({ score, compact = false }: { score: number; compact?: boolean }) {
   const r = compact ? 42 : 68;
   const c = 2 * Math.PI * r;
@@ -105,23 +94,44 @@ function Badge({ children, tone = "green" }: { children: ReactNode; tone?: "gree
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
 
-const DEFAULT_SCORE = 72;
+// Readiness state shared by the Dashboard, Plan, Progress, score explainer, notifications, and
+// report: the computed model (lib/readiness.ts), the animated score shown in rings, task
+// actions, and navigation.
+type ReadinessContextValue = { readiness: Readiness; score: number; setTaskDone: (id: string, done: boolean) => void; go: (page: string) => void };
+const ReadinessContext = createContext<ReadinessContextValue | null>(null);
+function useReadiness() {
+  const value = useContext(ReadinessContext);
+  if (!value) throw new Error("useReadiness must be used inside ReadinessContext");
+  return value;
+}
+
+// Counts the displayed score toward its real value so changes are visible, without ever
+// showing a number the household didn't earn.
+function useAnimatedNumber(target: number) {
+  const [shown, setShown] = useState(target);
+  useEffect(() => {
+    if (shown === target) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("a11y-reduce-motion")) { setShown(target); return; }
+    const timer = window.setTimeout(() => setShown((v) => v + Math.sign(target - v) * Math.max(1, Math.round(Math.abs(target - v) / 8))), 30);
+    return () => window.clearTimeout(timer);
+  }, [shown, target]);
+  return shown;
+}
 
 function App() {
-  const [entry, setEntry] = useState<"landing" | "auth" | "setup" | "app">("landing");
+  const [entry, setEntry] = useState<"landing" | "auth" | "setup" | "app" | "reset">(() => (typeof window !== "undefined" && /type=recovery/.test(window.location.hash) ? "reset" : "landing"));
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [session, setSession] = useState<Session | null>(null);
   const userId = session?.user.id;
   const user = useMemo(() => userFromSession(session), [session]);
   const [active, setActive] = useState("Dashboard");
-  const [score, setScore] = useState(DEFAULT_SCORE);
   const [scoreOpen, setScoreOpen] = useState(false);
-  const [complete, setComplete] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [notifications, setNotifications] = useState(false);
-  // The score the ring is animating toward, so rapid task completions add up correctly.
-  const scoreTarget = useRef(DEFAULT_SCORE);
-  const scoreTimer = useRef<number | undefined>(undefined);
+  const [panel, setPanel] = useState<"notifications" | "help" | null>(null);
+  // True while finishing a password-recovery link: the link signs the person in, but they
+  // must set a new password before entering the app. Read from the URL so it's known at once.
+  const recovering = useRef(typeof window !== "undefined" && /type=recovery/.test(window.location.hash));
+  const afterRecovery = useRef<"app" | "setup">("app");
   const previousUserId = useRef<string | undefined>(undefined);
 
   // Household profile: the guest demo until someone signs in, then that account's own data.
@@ -132,6 +142,20 @@ function App() {
   const householdDirty = useRef(false);
   const pendingSave = useRef<{ userId: string; profile: HouseholdProfile } | null>(null);
   const updateHousehold = useCallback((change: (p: HouseholdProfile) => HouseholdProfile) => { householdDirty.current = true; setHousehold(change); }, []);
+
+  // The readiness score is computed from the household profile, never stored as a free number.
+  const readiness = useMemo(() => computeReadiness(household), [household]);
+  const score = useAnimatedNumber(readiness.score);
+  const setTaskDone = useCallback((id: string, done: boolean) => updateHousehold((p) => {
+    const next = { ...p.plan.done };
+    if (done) next[id] = todayISO(); else delete next[id];
+    return { ...p, plan: { ...p.plan, done: next } };
+  }), [updateHousehold]);
+  // Date automatic tasks when they're first satisfied and log today's score for the Progress tracker.
+  useEffect(() => {
+    const plan = syncPlanRecord(household, readiness);
+    if (plan) updateHousehold((p) => ({ ...p, plan }));
+  }, [readiness]);
 
   const flushHousehold = async () => {
     const pending = pendingSave.current;
@@ -155,18 +179,14 @@ function App() {
     setHousehold(demoProfile()); setSaveState("local"); setSaveError(null);
   };
 
-  const resetProgress = (nextScore = DEFAULT_SCORE, nextComplete: string[] = []) => {
-    window.clearInterval(scoreTimer.current);
-    scoreTarget.current = nextScore;
-    setScore(nextScore);
-    setComplete(nextComplete);
-  };
-
   // Keep the session in sync with Supabase (sign in, sign out, name changes, page reloads).
   useEffect(() => {
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    const { data } = supabase.auth.onAuthStateChange((event, s) => {
+      setSession(s);
+      if (event === "PASSWORD_RECOVERY") { recovering.current = true; setEntry("reset"); }
+    });
     return () => data.subscription.unsubscribe();
   }, []);
 
@@ -175,7 +195,7 @@ function App() {
   useEffect(() => {
     const signedOut = previousUserId.current && !userId;
     previousUserId.current = userId;
-    if (signedOut) { resetProgress(); showGuestHousehold(); setActive("Dashboard"); setEntry("landing"); return; }
+    if (signedOut) { showGuestHousehold(); setActive("Dashboard"); setEntry("landing"); return; }
     if (!userId) return;
     // Never show (or save) the previous account's household while this one loads.
     householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
@@ -184,17 +204,19 @@ function App() {
     Promise.all([loadProgress(userId), loadHousehold(userId)]).then(([saved, loaded]) => {
       if (cancelled) return;
       setActive("Dashboard");
-      resetProgress(saved?.score, saved?.completed_tasks);
       householdDirty.current = false;
       setHousehold(loaded.profile ?? emptyProfile());
       if (loaded.error) {
         // Don't risk overwriting a household we couldn't read: keep edits local and say so.
         setSaveState("error"); setSaveError(`Couldn't load your household (${loaded.error}). Changes won't be saved.`);
-        setEntry(saved ? "app" : "setup");
+        afterRecovery.current = saved ? "app" : "setup";
+        if (!recovering.current) setEntry(afterRecovery.current);
         return;
       }
       householdOwner.current = userId;
-      setEntry(saved && loaded.profile ? "app" : "setup");
+      afterRecovery.current = saved && loaded.profile ? "app" : "setup";
+      // During password recovery, stay on the "set a new password" screen.
+      if (!recovering.current) setEntry(afterRecovery.current);
     });
     return () => { cancelled = true; };
   }, [userId]);
@@ -202,42 +224,35 @@ function App() {
   const signOut = async () => {
     await flushHousehold();
     await supabase?.auth.signOut();
-    resetProgress(); showGuestHousehold(); setActive("Dashboard"); setEntry("landing");
+    showGuestHousehold(); setActive("Dashboard"); setEntry("landing");
   };
 
   const finishSetup = async () => {
     if (userId) {
-      saveProgress(userId, { score: scoreTarget.current, completed_tasks: complete });
+      saveProgress(userId, { score: readiness.score, completed_tasks: readiness.tasks.filter((t) => t.done).map((t) => t.id) });
       // Save even if nothing was edited, so the account counts as set up next time.
       if (householdOwner.current === userId) { pendingSave.current = { userId, profile: household }; setSaveState("saving"); flushHousehold(); }
     }
     setEntry("app");
   };
 
-  const completeTask = (title: string, points: number) => {
-    if (complete.includes(title)) return;
-    setComplete((v) => [...v, title]);
-    const target = Math.min(scoreTarget.current + points, 100);
-    scoreTarget.current = target;
-    if (userId) saveProgress(userId, { score: target, completed_tasks: [...complete, title] });
-    window.clearInterval(scoreTimer.current);
-    scoreTimer.current = window.setInterval(() => {
-      setScore((s) => {
-        if (s >= target) { window.clearInterval(scoreTimer.current); return s; }
-        return s + 1;
-      });
-    }, 55);
-  };
+  useEffect(() => {
+    if (!userId || householdOwner.current !== userId || entry !== "app") return;
+    const timer = window.setTimeout(() => saveProgress(userId, { score: readiness.score, completed_tasks: readiness.tasks.filter((t) => t.done).map((t) => t.id) }), 1500);
+    return () => window.clearTimeout(timer);
+  }, [readiness.score, userId, entry]);
 
-  const go = (name: string) => { setActive(name); setMenuOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const go = (name: string) => { setActive(name); setMenuOpen(false); setPanel(null); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
   const openAuth = (mode: "signin" | "signup") => { setAuthMode(mode); setEntry("auth"); };
 
   const householdContext = { profile: household, update: updateHousehold, saveState, saveError };
-  const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}>{content}</HouseholdContext.Provider></CurrentUserContext.Provider>;
+  const readinessContext = { readiness, score, setTaskDone, go };
+  const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider>;
 
   if (entry === "landing") return <Landing onStart={() => userId ? setEntry("setup") : openAuth("signup")} onSignIn={() => userId ? setEntry("app") : openAuth("signin")} onExplore={() => setEntry("app")}/>;
   if (entry === "auth") return <Auth initialMode={authMode} onBack={() => setEntry("landing")}/>;
+  if (entry === "reset") return <ResetPassword email={user.email} onDone={() => { recovering.current = false; window.history.replaceState(null, "", window.location.pathname); setEntry(userId ? afterRecovery.current : "landing"); }}/>;
   if (entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
 
   return withContext(<div className="app">
@@ -252,31 +267,32 @@ function App() {
         <button className="mobile-menu" onClick={() => setMenuOpen(!menuOpen)}><Icon name={menuOpen ? "close" : "menu"}/></button>
         <button className="location" onClick={() => go("Settings")} aria-label="Change preparedness location"><Icon name="pin"/><div><small>PREPAREDNESS LOCATION</small><b>{locationShort(household)}</b></div><Icon name="chevron" size={14}/></button>
         <div className="header-actions">
-          <Badge tone="orange"><span className="status-dot"/> MODERATE RISK</Badge>
-          <button className="icon-button" aria-label="Help"><Icon name="help"/></button>
-          <button className="icon-button notify" aria-label="Notifications" onClick={() => setNotifications(!notifications)}><Icon name="bell"/><i/></button>
+          <LocalStatusBadge onClick={() => go("Wildfire Risk")}/>
+          <button className={`icon-button ${panel === "help" ? "is-open" : ""}`} aria-label="Help" aria-expanded={panel === "help"} onClick={() => setPanel(panel === "help" ? null : "help")}><Icon name="help"/></button>
+          <NotificationBell open={panel === "notifications"} onToggle={() => setPanel(panel === "notifications" ? null : "notifications")} userKey={userId ?? "guest"}/>
           {user.signedIn
             ? <><button className="avatar" title={`${user.name}${user.email ? ` · ${user.email}` : ""}`} aria-label={`Account settings for ${user.name}`} onClick={() => go("Settings")}>{user.initials}</button><button className="text-button" onClick={signOut}>Sign out</button></>
             : <button className="text-button" onClick={() => openAuth("signin")}>Sign in</button>}
         </div>
-        {notifications && <NotificationPanel onClose={() => setNotifications(false)}/>}
+        {panel === "notifications" && <NotificationPanel onClose={() => setPanel(null)} userKey={userId ?? "guest"}/>}
+        {panel === "help" && <HelpPanel onClose={() => setPanel(null)}/>}
       </header>
 
       <main>
-        {active === "Dashboard" && <Dashboard score={score} complete={complete} openScore={() => setScoreOpen(true)} completeTask={completeTask} go={go}/>}
+        {active === "Dashboard" && <Dashboard openScore={() => setScoreOpen(true)}/>}
         {active === "My Household" && <Household onSignIn={() => openAuth("signin")}/>}
         {active === "Wildfire Risk" && <RiskMap go={go}/>}
-        {active === "Evacuation" && <Evacuation/>}
+        {active === "Evacuation" && <Evacuation onSignIn={() => openAuth("signin")}/>}
         {active === "AI Readiness Advisor" && <Advisor score={score}/>}
         {active === "Emergency Decision Game" && <DecisionGame/>}
-        {active === "Progress" && <Progress score={score} complete={complete}/>}
+        {active === "Progress" && <Progress/>}
         {active === "Sources & Evidence" && <Evidence/>}
-        {active === "Preparedness Report" && <Report score={score}/>}
-        {active === "Preparedness Plan" && <PreparednessPlan complete={complete} completeTask={completeTask}/>}
-        {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} go={go}/>}
+        {active === "Preparedness Report" && <Report score={score} go={go}/>}
+        {active === "Preparedness Plan" && <PreparednessPlan/>}
+        {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut}/>}
       </main>
     </div>
-    {scoreOpen && <ScoreModal score={score} complete={complete} close={() => setScoreOpen(false)} completeTask={completeTask}/>}
+    {scoreOpen && <ScoreModal close={() => setScoreOpen(false)}/>}
     {menuOpen && <div className="scrim mobile-only" onClick={() => setMenuOpen(false)}/>}
     <div className="bottom-nav">{[["Dashboard","grid"],["Wildfire Risk","flame"],["Evacuation","route"],["Progress","chart"]] .map(([label,icon])=><button className={active===label?"active":""} onClick={()=>go(label)} key={label}><Icon name={icon as IconName}/><span>{label==="Wildfire Risk"?"Risk":label}</span></button>)}<button onClick={()=>setMenuOpen(true)}><Icon name="menu"/><span>More</span></button></div>
   </div>);
@@ -343,64 +359,6 @@ function greetingFor(date: Date) {
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-function Dashboard({ score, complete, openScore, completeTask, go }: { score: number; complete: string[]; openScore: () => void; completeTask: (t: string, p: number) => void; go: (n: string) => void }) {
-  const user = useCurrentUser();
-  const household = useHousehold().profile;
-  const now = new Date();
-  const today = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase();
-  return <div className="dashboard">
-    <section className="welcome"><div><div className="eyebrow">{today}</div><h1>{greetingFor(now)}, {user.firstName}.</h1><p>Here's your household's wildfire readiness at a glance.</p></div><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{countyLabel(household) || "Set your location"}</Button></section>
-    <section className="risk-banner"><div className="risk-icon"><Icon name="flame"/></div><div><Badge tone="orange">LOCAL RISK · MODERATE</Badge><b>No active evacuation order near your selected location</b><span>Conditions can change quickly. Last checked 8 minutes ago.</span></div><Button variant="secondary" onClick={() => go("Wildfire Risk")}>View local risk <Icon name="arrow"/></Button></section>
-
-    <div className="dashboard-grid">
-      <section className="card readiness-card">
-        <div className="card-heading"><div><span className="kicker">PERSONAL READINESS</span><h2>Your household readiness</h2></div><Badge>GOOD PREPAREDNESS</Badge></div>
-        <div className="readiness-main"><ScoreRing score={score}/><div className="readiness-copy"><div className="score-large">{score}<span>/ 100</span></div><p>{score > 72 ? "Nice work — your readiness plan is getting stronger." : "Good start — but there are a few important gaps to address."}</p><Button variant="secondary" onClick={openScore}>Why is my score {score}%? <Icon name="arrow"/></Button></div></div>
-        <div className="readiness-footer"><span><Icon name="chart" size={16}/> <b>+8 points</b> in the last 30 days</span><span>Profile strength <b>{analyzeHousehold(household).completeness}%</b></span></div>
-      </section>
-
-      <section className="card priority-card">
-        <div className="card-heading"><div><span className="kicker">NEXT BEST ACTION</span><h2>Priority for your household</h2></div><span className="number-chip">+8 pts</span></div>
-        <div className="priority-art"><div className="route-line"/><div className="route-node home-node"><Icon name="home"/></div><div className="route-node safe-node"><Icon name="shield"/></div></div>
-        <Badge tone="orange">HIGH PRIORITY</Badge>
-        <h3>Create your evacuation plan</h3>
-        <p>Choose a meeting point and make sure everyone knows two ways out.</p>
-        {complete.includes(recommendations[0].title) ? <div className="completed-state"><Icon name="check"/> Task completed — score updated</div> : <Button onClick={() => completeTask(recommendations[0].title, 8)}>Start 20-minute plan <Icon name="arrow"/></Button>}
-      </section>
-    </div>
-
-    <section className="section-head"><div><span className="kicker">YOUR ACTION PLAN</span><h2>Fastest ways to improve your score</h2><p>Recommended from your household profile and preparedness gaps.</p></div><Button variant="ghost" onClick={() => go("Preparedness Plan")}>View full plan <Icon name="arrow"/></Button></section>
-    <div className="recommendation-grid">{recommendations.slice(0, 3).map((r, i) => <Recommendation key={r.title} item={r} index={i} done={complete.includes(r.title)} onComplete={() => completeTask(r.title, r.points)}/>)}</div>
-
-    <div className="lower-grid">
-      <LocalOverview go={go}/>
-      <section className="card progress-card">
-        <div className="card-heading"><div><span className="kicker">{now.toLocaleDateString("en-US", { month: "long" }).toUpperCase()} GOAL</span><h2>Build your evacuation plan</h2></div><b>3 / 5</b></div>
-        <div className="progress"><i style={{width:"60%"}}/></div>
-        {["Choose two exit routes", "Identify a meeting point", "Save a nearby shelter", "Practice the primary route", "Share plan with family"].map((x,i)=><div className={`task-row ${i < 3 ? "done" : ""}`} key={x}><span>{i < 3 && <Icon name="check" size={14}/>}</span><div><b>{x}</b><small>{i < 3 ? "Completed" : i === 3 ? "Recommended next" : "Not started"}</small></div></div>)}
-        <Button variant="ghost" onClick={() => go("Progress")}>See all progress <Icon name="arrow"/></Button>
-      </section>
-    </div>
-  </div>;
-}
-
-function Recommendation({ item, index, done, onComplete }: { item: typeof recommendations[number]; index: number; done: boolean; onComplete: () => void }) {
-  return <article className={`card rec-card ${done ? "is-done" : ""}`}><div className={`rec-icon rec-${index}`}><Icon name={index === 0 ? "route" : index === 1 ? "box" : "phone"}/></div><span className="point-label">+{item.points} POINTS</span><h3>{item.title}</h3><p>{item.why}</p><div className="meta"><span><Icon name="clock" size={14}/>{item.time}</span><span>{item.level}</span></div><div className="source"><Icon name="shield" size={14}/> Verified · {item.source}</div><Button variant={done ? "secondary" : "primary"} onClick={onComplete} disabled={done}>{done ? <><Icon name="check"/> Completed</> : "Complete this task"}</Button></article>;
-}
-
-function ScoreModal({ score, complete, close, completeTask }: { score: number; complete: string[]; close: () => void; completeTask: (t:string,p:number)=>void }) {
-  const [weights, setWeights] = useState(false);
-  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div className="modal">
-    <div className="modal-head"><div><span className="kicker">TRANSPARENT SCORING</span><h2>How your readiness score is calculated</h2><p>Your score is generated from a transparent weighted rules engine.</p></div><button className="icon-button" onClick={close}><Icon name="close"/></button></div>
-    <div className="score-summary"><ScoreRing score={score} compact/><div><Badge>GOOD PREPAREDNESS</Badge><b>Your current score</b><p>Strong transportation readiness, with gaps in evacuation planning and training.</p></div></div>
-    <div className="rule-note"><Icon name="shield"/><div><b>Rules-based, not a black box</b><span>Your score is calculated from household preparedness factors — not from an opaque AI model.</span></div></div>
-    <div className="score-breakdown">{scoreParts.map(([name,val,max])=><div className="score-row" key={name}><div><b>{name}</b><span>{val} / {max}</span></div><div className="progress"><i style={{width:`${val/max*100}%`}}/></div></div>)}</div>
-    <button className="accordion" onClick={()=>setWeights(!weights)}><span>How are these weights determined?</span><Icon name="chevron"/></button>
-    {weights && <div className="accordion-copy">Weights use predefined preparedness rules derived from CAL FIRE, Cal OES, FEMA, Ready.gov and local emergency management guidance. Higher weights reflect actions that most directly improve safe evacuation and household continuity.</div>}
-    <div className="modal-recs"><h3>The fastest ways to improve your score</h3>{recommendations.slice(0,2).map(r=><div className="modal-rec" key={r.title}><div><b>{r.title}</b><span>{r.time} · {r.level} · Verified by {r.source}</span></div><strong>+{r.points}</strong><Button variant={complete.includes(r.title)?"secondary":"primary"} disabled={complete.includes(r.title)} onClick={()=>completeTask(r.title,r.points)}>{complete.includes(r.title)?"Completed":"Complete task"}</Button></div>)}</div>
-  </div></div>;
-}
-
 // Incident, route, and shelter details on these pages are San Diego County examples
 // until a live data source is connected; say so when the household lives elsewhere.
 function SampleDataNote({ go, examples = "The map, incidents, and shelters below are" }: { go:(n:string)=>void; examples?: string }) {
@@ -435,8 +393,25 @@ function timeAgo(iso: string) {
   return `${hours} hr${hours === 1 ? "" : "s"} ago`;
 }
 
-/** Shrinks a planned route to what the household profile stores (and the dashboard draws). */
-const toSavedRoute = (r: Route): SavedRoute => ({ miles: +toMiles(r.meters).toFixed(1), minutes: Math.round(r.seconds / 60), roads: r.roads, line: simplifyLine(r.coords) });
+/** "Oct 24, 3:05 PM". */
+const formatSavedAt = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** Distances in directions: "500 ft" under a tenth of a mile, otherwise "2.4 mi". */
+const formatStepMiles = (miles: number) => (miles < 0.1 ? `${Math.max(50, Math.round((miles * 5280) / 50) * 50)} ft` : `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`);
+/** First part of a place label: "Del Mar Fairgrounds, Del Mar, …" → "Del Mar Fairgrounds". */
+const shortPlace = (place: MapPlace | null) => place?.label.split(",")[0] ?? "";
+
+/** Shrinks a planned route to what the household profile stores. */
+const toSavedRoute = (r: Route): SavedRoute => ({ miles: +toMiles(r.meters).toFixed(1), minutes: Math.round(r.seconds / 60), roads: r.roads, line: simplifyLine(r.coords, 400), steps: r.steps, via: r.via });
+/** The reverse: a saved route in the shape the map and checks use. */
+const fromSavedRoute = (r: SavedRoute): Route => ({ coords: r.line, meters: r.miles * 1609.344, seconds: r.minutes * 60, roads: r.roads, via: r.via, steps: r.steps });
+
+/** Applies a change to the evacuation planner and keeps the "plan saved" flag the score uses in sync. */
+function withEvacuation(p: HouseholdProfile, change: (e: EvacuationState) => EvacuationState): HouseholdProfile {
+  const evacuation = change(p.evacuation);
+  return { ...p, evacuation, evacuationPlanSaved: evacuation.plans.some((plan) => plan.savedAt) };
+}
+/** A plan with its routes dropped, e.g. after its destination or the home moved. */
+const unsaved = (plan: EvacPlan): EvacPlan => ({ ...plan, primary: null, backup: null, backupOverlap: null, savedAt: null });
 
 // Where the household's home is on the map: the exact pin from the Evacuation page if set,
 // otherwise the center of their city (or county) from address search, marked approximate.
@@ -457,7 +432,7 @@ function useHomePlace(profile: HouseholdProfile, ignoreExact = false): { place: 
   return { place: current?.place ?? null, approximate: true, loading: !current };
 }
 
-// Live NASA FIRMS detections for California, shared between the dashboard and evacuation map.
+// Live NASA FIRMS detections for California, shared between the dashboard, planner, and report.
 function useFires() {
   const [state, setState] = useState<{ fires: FireDetection[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ fires: [], retrievedAt: null, error: null, loading: true });
   useEffect(() => {
@@ -478,7 +453,7 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
   const [results, setResults] = useState<MapPlace[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const id = label.toLowerCase().replace(/\W+/g, "-");
+  const id = label.toLowerCase().replace(/\W+/g, "-").replace(/^-|-$/g, "");
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
@@ -506,9 +481,9 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
   </div>;
 }
 
-// How close the selected route comes to a satellite fire detection. MODIS pixels are about
-// 1 km across and detections are up to 24 hours old, so this is a warning sign to check
-// official sources, not a statement that a road is open or closed.
+// How close a route comes to a satellite fire detection. MODIS pixels are about 1 km across
+// and detections are up to 24 hours old, so this is a reason to check official sources,
+// not a statement that a road is open or closed.
 function RouteFireCheck({ route, fires, firesError }: { route: Route; fires: FireDetection[]; firesError: string | null }) {
   if (firesError) return <div className="route-check unknown"><Icon name="help"/><span>Fire detections are unavailable, so this route couldn't be checked.</span></div>;
   const nearest = nearestFireToLine(route.coords, fires);
@@ -520,42 +495,126 @@ function RouteFireCheck({ route, fires, firesError }: { route: Route; fires: Fir
   return <div className="route-check clear"><Icon name="shield"/><span><b>Nearest fire detection is {miles} mi away</b>{near}.</span></div>;
 }
 
-function Evacuation() {
-  const { profile, update } = useHousehold();
-  const { home, destination } = profile.evacuation;
+// Turn-by-turn list. Long lists show the first steps with a "show all" toggle on screen;
+// printing always shows every step, since a printed plan has to work without a phone.
+const STEPS_PREVIEW = 8;
+function DirectionsList({ title, route, tone }: { title: string; route: Route | null; tone: "primary" | "backup" }) {
+  const [all, setAll] = useState(false);
+  if (!route) return <div className={`directions directions-${tone}`}><h3>{title}</h3><p className="directions-empty">No {tone} route yet.</p></div>;
+  const long = route.steps.length > STEPS_PREVIEW;
+  return <div className={`directions directions-${tone}`}>
+    <h3><i className={`evac-legend-line ${tone}`}/>{title}<span>{toMiles(route.meters).toFixed(1)} mi · {formatDuration(route.seconds)}</span></h3>
+    {route.steps.length
+      ? <ol className={long && !all ? "is-collapsed" : ""}>{route.steps.map((s, i) => <li key={i}><span>{s.text}</span>{i < route.steps.length - 1 && s.miles > 0 && <small>{formatStepMiles(s.miles)}</small>}</li>)}</ol>
+      : <p className="directions-empty">Directions aren't available for this route. Recalculate it to add them.</p>}
+    {long && <button type="button" className="text-button no-print" onClick={() => setAll(!all)} aria-expanded={all}>{all ? "Show fewer steps" : `Show all ${route.steps.length} steps`}</button>}
+  </div>;
+}
+
+// Print-only sketch of the routes for the route sheet. Interactive Leaflet maps don't print
+// reliably (browsers don't redraw tiles or the view for the paper size), so the sheet draws
+// the saved lines itself: primary solid, backup dashed, home/destination markers, scale bar.
+function RouteDiagram({ routes, home, destination }: { routes: RoutePlan; home: MapPlace; destination: MapPlace }) {
+  const lines = [routes.primary.coords, routes.backup?.coords ?? []];
+  const all = [...lines.flat(), [home.lat, home.lng] as [number, number], [destination.lat, destination.lng] as [number, number]];
+  const lats = all.map((p) => p[0]), lngs = all.map((p) => p[1]);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+  const kx = Math.cos((((minLat + maxLat) / 2) * Math.PI) / 180); // shrink longitude so the shape isn't stretched
+  const spanX = Math.max((maxLng - minLng) * kx, 1e-6), spanY = Math.max(maxLat - minLat, 1e-6);
+  const W = 640, pad = 28, H = Math.round(Math.min(360, Math.max(180, (W - 2 * pad) * (spanY / spanX) + 2 * pad)));
+  const scale = Math.min((W - 2 * pad) / spanX, (H - 2 * pad) / spanY);
+  const offX = (W - spanX * scale) / 2, offY = (H - spanY * scale) / 2;
+  const xy = ([lat, lng]: [number, number]) => [offX + (lng - minLng) * kx * scale, offY + (maxLat - lat) * scale] as const;
+  const path = (coords: [number, number][]) => coords.map((c) => xy(c).map((v) => v.toFixed(1)).join(",")).join(" ");
+  // Scale bar: a round number of miles about a fifth of the width (1° latitude ≈ 69 mi).
+  const milesPerPx = 69.05 / scale, target = (W / 5) * milesPerPx;
+  const barMiles = [0.5, 1, 2, 5, 10, 20, 50].find((m) => m >= target * 0.6) ?? 50;
+  const [hx, hy] = xy([home.lat, home.lng]), [dx, dy] = xy([destination.lat, destination.lng]);
+  return <figure className="route-diagram print-only">
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Route diagram">
+      <rect x="0" y="0" width={W} height={H} rx="10" className="rd-bg"/>
+      {routes.backup && <polyline points={path(routes.backup.coords)} className="rd-backup"/>}
+      <polyline points={path(routes.primary.coords)} className="rd-primary"/>
+      <g className="rd-pin rd-home"><circle cx={hx} cy={hy} r="11"/><text x={hx} y={hy + 4}>H</text></g>
+      <g className="rd-pin rd-dest"><circle cx={dx} cy={dy} r="11"/><text x={dx} y={dy + 4}>D</text></g>
+      <g className="rd-scale"><line x1={pad} x2={pad + barMiles / milesPerPx} y1={H - 14} y2={H - 14}/><text x={pad} y={H - 20}>{barMiles} mi</text></g>
+      <text x={W - pad} y={22} className="rd-north">N ↑</text>
+    </svg>
+    <figcaption><span><i className="evac-legend-line primary"/>Primary route</span>{routes.backup && <span><i className="evac-legend-line backup"/>Backup route</span>}<span><b>H</b> {home.label}</span><span><b>D</b> {destination.label}</span></figcaption>
+  </figure>;
+}
+
+function Evacuation({ onSignIn }: { onSignIn: () => void }) {
+  const { profile, update, saveState } = useHousehold();
+  const { home, plans } = profile.evacuation;
+  const plan = activeEvacPlan(profile.evacuation);
+  const destination = plan?.destination ?? null;
   const cityCenter = useHomePlace(profile, true); // where to center the map before a home is set
   const { fires, error: firesError, retrievedAt } = useFires();
   const [active, setActive] = useState<"primary" | "backup">("primary");
-  const [plan, setPlan] = useState<RoutePlan | null>(null);
+  const [live, setLive] = useState<{ key: string; plan: RoutePlan } | null>(null);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0); // bumping this recalculates a saved plan's routes
   const [pickMode, setPickMode] = useState<PickTarget | null>(null);
   const [locating, setLocating] = useState(false);
   const [locateError, setLocateError] = useState<string | null>(null);
-  const saved = profile.evacuationPlanSaved;
+  const [planName, setPlanName] = useState(plan?.name ?? "");
+  const [meeting, setMeeting] = useState(profile.meetingPoint);
+  useEffect(() => setPlanName(plan?.name ?? ""), [plan?.id, plan?.name]);
+  useEffect(() => setMeeting(profile.meetingPoint), [profile.meetingPoint]);
   // Keep the map's fallback center stable between renders so it doesn't re-frame needlessly.
   const fallbackCenter = useMemo<[number, number] | null>(() => (cityCenter.place ? [cityCenter.place.lat, cityCenter.place.lng] : null), [cityCenter.place?.lat, cityCenter.place?.lng]);
 
-  // Re-plan whenever both places are set and either one moves. Keyed on coordinates, not
-  // object identity, so reloading the same profile doesn't trigger new routing requests.
+  // Identifies the trip being planned. Saved routes are dropped whenever either end moves,
+  // so a plan with saved routes always matches its current home and destination.
+  const tripKey = home && destination ? `${plan?.id}|${home.lat},${home.lng}|${destination.lat},${destination.lng}` : null;
+  const savedRoutes = useMemo<RoutePlan | null>(() => (plan?.savedAt && plan.primary
+    ? { primary: fromSavedRoute(plan.primary), backup: plan.backup ? fromSavedRoute(plan.backup) : null, backupOverlap: plan.backupOverlap }
+    : null), [plan?.savedAt, plan?.primary, plan?.backup, plan?.backupOverlap]);
+  const liveRoutes = live && live.key === tripKey ? live.plan : null;
+  // A saved plan shows its stored routes (no network needed) unless they were just recalculated.
+  const routes = (refresh && liveRoutes) || savedRoutes || liveRoutes;
+  const showingSaved = !!savedRoutes && routes === savedRoutes;
+
+  // Plan routes for unsaved trips automatically; saved trips only when asked to recalculate.
   useEffect(() => {
-    if (!home || !destination) { setPlan(null); setPlanError(null); return; }
+    setPlanError(null);
+    if (!home || !destination || !tripKey || (savedRoutes && !refresh)) { setPlanning(false); return; }
+    if (!refresh && live?.key === tripKey) return; // already have routes for this exact trip
     const controller = new AbortController();
-    // Drop the old routes right away so the sidebar never shows them under the new place names.
-    setPlan(null); setPlanning(true); setPlanError(null);
+    setPlanning(true);
     planRoutes(home, destination, controller.signal).then(
-      (p) => { setPlan(p); if (!p.backup) setActive("primary"); },
-      (e: unknown) => { if (!controller.signal.aborted) { setPlan(null); setPlanError(e instanceof Error ? e.message : "Couldn't plan a route."); } },
+      (p) => {
+        setLive({ key: tripKey, plan: p });
+        if (!p.backup) setActive("primary");
+        // Recalculating a saved plan updates what's saved.
+        if (refresh && plan?.savedAt) update((prof) => withEvacuation(prof, (e) => ({ ...e, plans: e.plans.map((x) => x.id === plan.id ? { ...x, primary: toSavedRoute(p.primary), backup: p.backup ? toSavedRoute(p.backup) : null, backupOverlap: p.backupOverlap, savedAt: new Date().toISOString() } : x) })));
+        setRefresh(0);
+      },
+      (e: unknown) => { if (!controller.signal.aborted) { setPlanError(e instanceof Error ? e.message : "Couldn't plan a route."); setRefresh(0); } },
     ).finally(() => { if (!controller.signal.aborted) setPlanning(false); });
     return () => controller.abort();
-  }, [home?.lat, home?.lng, destination?.lat, destination?.lng]);
+    // savedRoutes is read only to decide whether to fetch; tripKey/refresh capture the inputs.
+  }, [tripKey, refresh, !!savedRoutes]);
 
-  // Changing either place invalidates the saved routes, so the plan needs saving again.
-  const setPlace = (target: PickTarget, place: MapPlace) => update((p) => {
-    const old = p.evacuation[target];
-    const moved = !old || old.lat !== place.lat || old.lng !== place.lng;
-    return { ...p, evacuationPlanSaved: moved ? false : p.evacuationPlanSaved, evacuation: { ...p.evacuation, [target]: place, ...(moved ? { primary: null, backup: null } : {}) } };
-  });
+  // ---- changes to the household's plans ----
+  const updatePlan = (id: string, change: (p: EvacPlan) => EvacPlan) => update((p) => withEvacuation(p, (e) => ({ ...e, plans: e.plans.map((x) => (x.id === id ? change(x) : x)) })));
+
+  // Moving the home invalidates every plan's routes; moving a destination only that plan's.
+  const setPlace = (target: PickTarget, place: MapPlace) => update((p) => withEvacuation(p, (e) => {
+    if (target === "home") {
+      const moved = !e.home || e.home.lat !== place.lat || e.home.lng !== place.lng;
+      return { ...e, home: place, plans: moved ? e.plans.map(unsaved) : e.plans };
+    }
+    const current = activeEvacPlan(e);
+    if (!current) { const created = { ...newEvacPlan("Plan A"), destination: place }; return { ...e, plans: [created], activePlanId: created.id }; }
+    return { ...e, plans: e.plans.map((x) => {
+      if (x.id !== current.id) return x;
+      const moved = !x.destination || x.destination.lat !== place.lat || x.destination.lng !== place.lng;
+      return moved ? { ...unsaved(x), destination: place } : { ...x, destination: place };
+    }) };
+  }));
 
   // A clicked, dragged, or device-located point is placed right away with its coordinates,
   // then relabeled with the nearest address once the lookup returns.
@@ -563,9 +622,11 @@ function Evacuation() {
     setPickMode(null);
     const point = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
     setPlace(target, { label: `Dropped pin (${point.lat.toFixed(4)}, ${point.lng.toFixed(4)})`, ...point });
+    const planId = plan?.id;
     describePoint(point.lat, point.lng).then((label) => update((p) => {
-      const current = p.evacuation[target];
-      return current && current.lat === point.lat && current.lng === point.lng ? { ...p, evacuation: { ...p.evacuation, [target]: { ...current, label } } } : p;
+      const same = (x: MapPlace | null) => x && x.lat === point.lat && x.lng === point.lng;
+      if (target === "home") return same(p.evacuation.home) ? { ...p, evacuation: { ...p.evacuation, home: { ...p.evacuation.home!, label } } } : p;
+      return { ...p, evacuation: { ...p.evacuation, plans: p.evacuation.plans.map((x) => x.id === planId && same(x.destination) ? { ...x, destination: { ...x.destination!, label } } : x) } };
     }));
   };
 
@@ -579,83 +640,150 @@ function Evacuation() {
     );
   };
 
-  const route = active === "backup" ? plan?.backup ?? null : plan?.primary ?? null;
-  // Saving stores the routes with the plan so the dashboard can show them; clicking again un-saves.
-  const savePlan = () => update((p) => saved
-    ? { ...p, evacuationPlanSaved: false }
-    : { ...p, evacuationPlanSaved: true, evacuation: { ...p.evacuation, primary: plan ? toSavedRoute(plan.primary) : null, backup: plan?.backup ? toSavedRoute(plan.backup) : null } });
+  const addPlan = () => {
+    const created = newEvacPlan(`Plan ${String.fromCharCode(65 + plans.length)}`);
+    update((p) => withEvacuation(p, (e) => ({ ...e, plans: [...e.plans, created], activePlanId: created.id })));
+    setActive("primary");
+  };
+  const selectPlan = (id: string) => { update((p) => ({ ...p, evacuation: { ...p.evacuation, activePlanId: id } })); setActive("primary"); setPickMode(null); };
+  const deletePlan = () => {
+    if (!plan || !window.confirm(`Delete "${plan.name}"? Its saved routes will be removed.`)) return;
+    update((p) => withEvacuation(p, (e) => { const rest = e.plans.filter((x) => x.id !== plan.id); return { ...e, plans: rest, activePlanId: rest[0]?.id ?? null }; }));
+  };
+  const renamePlan = () => { const name = planName.trim(); if (plan && name && name !== plan.name) updatePlan(plan.id, (x) => ({ ...x, name })); else setPlanName(plan?.name ?? ""); };
+  const saveMeeting = (e: React.FormEvent) => { e.preventDefault(); update((p) => ({ ...p, meetingPoint: tidy(meeting) })); };
 
-  return <div><PageTitle kicker="HOUSEHOLD PLAN" title="Your Evacuation Plan" copy="Set where you'll leave from and where you'll go. ReadyCA plans two ways out and checks them against live fire detections."/>
+  // Saving stores the routes (with directions) in the household profile.
+  const savePlan = () => {
+    if (!plan || !routes) return;
+    updatePlan(plan.id, (x) => ({ ...x, primary: toSavedRoute(routes.primary), backup: routes.backup ? toSavedRoute(routes.backup) : null, backupOverlap: routes.backupOverlap, savedAt: new Date().toISOString() }));
+  };
+  const unsavePlan = () => { if (plan) updatePlan(plan.id, unsaved); };
 
-    <section className="card evac-setup">
+  const route = active === "backup" ? routes?.backup ?? null : routes?.primary ?? null;
+  const savedCount = plans.filter((x) => x.savedAt).length;
+  const meetingDirty = tidy(meeting) !== profile.meetingPoint;
+
+  return <div className="evac-page"><PageTitle kicker="HOUSEHOLD PLAN" title="Your Evacuation Plan" copy="Save a few destinations in different directions, each with a primary and backup route. Routes are checked against live fire detections."/>
+
+    {saveState === "local" && <div className="save-status local no-print"><Icon name="help" size={15}/><span>You're exploring a sample household. Plans you save here last until you leave this page.</span><Button variant="secondary" onClick={onSignIn}>Sign in to keep your plans</Button></div>}
+
+    <section className="card evac-setup no-print">
       <PlaceSearch label="Home (start)" hint="Street address, city, or ZIP" place={home} onChange={(p) => setPlace("home", p)} picking={pickMode === "home"} onPickOnMap={() => setPickMode(pickMode === "home" ? null : "home")}>
         <button type="button" className="text-button" onClick={useMyLocation} disabled={locating}><Icon name="route" size={14}/> {locating ? "Locating…" : "Use my location"}</button>
       </PlaceSearch>
-      <PlaceSearch label="Destination" hint="A relative's home, hotel, or evacuation center" place={destination} onChange={(p) => setPlace("destination", p)} picking={pickMode === "destination"} onPickOnMap={() => setPickMode(pickMode === "destination" ? null : "destination")}/>
-      <p className="evac-setup-tip"><Icon name="help" size={14}/> Choose a destination outside your immediate area, ideally away from where fires usually come from. Officials may open specific evacuation centers during a fire; follow their instructions.</p>
+      <form className="meeting-edit" onSubmit={saveMeeting}>
+        <div className="place-search-head"><label htmlFor="meeting-point">Household meeting point</label>{!profile.meetingPoint && <span className="place-current unset">Not set</span>}</div>
+        <div className="place-search-form"><input id="meeting-point" value={meeting} onChange={(e) => setMeeting(e.target.value)} placeholder="Where everyone meets if separated"/><button className="btn btn-secondary" disabled={!meetingDirty}>{meetingDirty ? "Save" : "Saved"}</button></div>
+        <small>Somewhere nearby and easy to reach on foot, in case you get separated before leaving.</small>
+      </form>
       {locateError && <p className="place-search-error" role="alert">{locateError}</p>}
     </section>
 
-    <div className="route-tabs" role="tablist" aria-label="Evacuation routes">
-      <button role="tab" aria-selected={active === "primary"} className={active === "primary" ? "active" : ""} onClick={() => setActive("primary")}>Primary Evacuation Route</button>
-      <button role="tab" aria-selected={active === "backup"} className={active === "backup" ? "active" : ""} onClick={() => setActive("backup")} disabled={!plan?.backup}>Backup Evacuation Route</button>
+    <div className="plan-bar no-print" role="tablist" aria-label="Evacuation plans">
+      {plans.map((x) => <button key={x.id} role="tab" aria-selected={x.id === plan?.id} className={`plan-chip ${x.id === plan?.id ? "active" : ""}`} onClick={() => selectPlan(x.id)}>
+        <span className={`plan-dot ${x.savedAt ? "saved" : ""}`} aria-hidden="true"/>
+        <span className="plan-chip-text"><b>{x.name}</b><small>{x.destination ? shortPlace(x.destination) : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
+      </button>)}
+      {plans.length < MAX_EVAC_PLANS && <button className="plan-chip plan-add" onClick={addPlan}><Icon name="pin" size={15}/><span className="plan-chip-text"><b>Add destination</b><small>{plans.length ? "Plan for another direction" : "Start your first plan"}</small></span></button>}
     </div>
+
+    {plan && <section className="card plan-editor no-print">
+      <div className="plan-name">
+        <label htmlFor="plan-name">Plan name</label>
+        <input id="plan-name" value={planName} maxLength={40} onChange={(e) => setPlanName(e.target.value)} onBlur={renamePlan} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}/>
+        <button type="button" className="text-button danger-text" onClick={deletePlan}>Delete plan</button>
+      </div>
+      <PlaceSearch label="Destination" hint="A relative's home, hotel, or evacuation center" place={destination} onChange={(p) => setPlace("destination", p)} picking={pickMode === "destination"} onPickOnMap={() => setPickMode(pickMode === "destination" ? null : "destination")}/>
+      <p className="evac-setup-tip"><Icon name="help" size={14}/> Pick destinations outside your immediate area in different directions, so one stays usable whichever way a fire comes from. Officials may open specific evacuation centers during a fire; follow their instructions.</p>
+    </section>}
+
+    <div className="evac-toolbar no-print">
+      <div className="route-tabs" role="tablist" aria-label="Routes">
+        <button role="tab" aria-selected={active === "primary"} className={active === "primary" ? "active" : ""} onClick={() => setActive("primary")}>Primary route</button>
+        <button role="tab" aria-selected={active === "backup"} className={active === "backup" ? "active" : ""} onClick={() => setActive("backup")} disabled={!routes?.backup}>Backup route</button>
+      </div>
+      <Button variant="secondary" icon="file" onClick={() => window.print()} disabled={!routes}>Print route sheet</Button>
+    </div>
+
+    <div className="print-only print-head"><b>ReadyCA evacuation route sheet</b><span>{plan?.name} · {home?.label} → {destination?.label}</span>{profile.meetingPoint && <span>Meeting point: {profile.meetingPoint}</span>}<span>Printed {new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. Routes don't know about closures; follow official orders.</span></div>
+
+    {routes && home && destination && <RouteDiagram routes={routes} home={home} destination={destination}/>}
 
     <div className="map-layout">
       <section className="card route-map">
-        <MapBoundary className="evac-map-frame"><EvacuationMap home={home} destination={destination} plan={plan} active={active} fires={fires} pickMode={pickMode} onPick={placePoint} fallbackCenter={fallbackCenter}/></MapBoundary>
-        {planning && <div className="evac-status" role="status">Planning routes…</div>}
+        <MapBoundary className="evac-map-frame"><EvacuationMap home={home} destination={destination} plan={routes} active={active} fires={fires} pickMode={pickMode} onPick={placePoint} fallbackCenter={fallbackCenter}/></MapBoundary>
+        {planning && <div className="evac-status" role="status">{refresh ? "Recalculating routes…" : "Planning routes…"}</div>}
         <div className="map-disclaimer"><Icon name="shield"/> Routes come from OpenStreetMap road data and don't know about closures or traffic. Always follow official evacuation orders and directions from local authorities.</div>
       </section>
 
       <aside className="card risk-side evac-side">
-        {!home || !destination ? <>
+        {!plan ? <>
+          <Badge tone="gray">NO PLAN YET</Badge>
+          <h2>Add your first destination</h2>
+          <p className="evac-empty">Choose where you'd go: a relative's home, a hotel, or an evacuation center outside your area.</p>
+          <Button onClick={addPlan}>Add destination</Button>
+        </> : !home || !destination ? <>
           <Badge tone="gray">NO ROUTE YET</Badge>
-          <h2>Set your home and destination</h2>
-          <p className="evac-empty">Search for an address, use your device's location, or pick points on the map. ReadyCA will plan a primary route and a backup that avoids it where roads allow.</p>
-        </> : planError ? <>
+          <h2>Set your {home ? "destination" : destination ? "home" : "home and destination"}</h2>
+          <p className="evac-empty">Search for an address, use your device's location, or pick points on the map. ReadyCA plans a primary route and a backup that avoids it where roads allow.</p>
+        </> : planError && !routes ? <>
           <Badge tone="orange">ROUTE UNAVAILABLE</Badge>
           <h2>Couldn't plan this trip</h2>
           <p className="evac-empty" role="alert">{planError}</p>
+          <Button variant="secondary" onClick={() => setRefresh((n) => n + 1)}>Try again</Button>
         </> : !route ? <>
           <Badge tone="gray">{planning ? "PLANNING" : "NO ROUTE"}</Badge>
           <h2>{planning ? "Planning your routes…" : "No route found"}</h2>
         </> : <>
-          <Badge tone={active === "primary" ? "green" : "blue"}>{active.toUpperCase()} ROUTE</Badge>
-          <h2>Home → {destination.label.split(",")[0]}</h2>
+          <div className="evac-side-badges"><Badge tone={active === "primary" ? "green" : "blue"}>{active.toUpperCase()} ROUTE</Badge>{plan.savedAt ? <Badge tone="green">✓ SAVED</Badge> : <Badge tone="orange">NOT SAVED</Badge>}</div>
+          <h2>Home → {shortPlace(destination)}</h2>
           <div className="route-metrics"><div><b>{formatDuration(route.seconds)}</b><span>Estimated time (no traffic)</span></div><div><b>{toMiles(route.meters).toFixed(1)} mi</b><span>Distance</span></div></div>
           <RouteFireCheck route={route} fires={fires} firesError={firesError}/>
           <Info label="Main roads" value={route.roads.join(", ") || "Local streets"}/>
-          {active === "backup" && plan?.backupOverlap != null && <Info label="Shared with primary route" value={`${Math.round(plan.backupOverlap * 100)}% of roads`}/>}
-          {active === "primary" && !plan?.backup && <Info label="Backup route" value="None found that avoids this road"/>}
-          <Info label="Household meeting point" value={profile.meetingPoint||"Not set"}/>
+          {active === "backup" && routes?.backupOverlap != null && <Info label="Shared with primary route" value={`${Math.round(routes.backupOverlap * 100)}% of roads`}/>}
+          {active === "primary" && !routes?.backup && <Info label="Backup route" value="None found that avoids this road"/>}
+          <Info label="Meeting point" value={profile.meetingPoint || "Not set"}/>
           <Info label="Evacuating" value={`${plural(1+profile.members.length,"person")} · ${plural(profile.pets.length,"pet")}`}/>
-          <div className="button-stack">
-            <Button onClick={savePlan} disabled={!plan}>{saved?<><Icon name="check"/> Plan saved</>:"Save Evacuation Plan"}</Button>
+          <div className="button-stack no-print">
+            {plan.savedAt
+              ? <div className="saved-row"><span><Icon name="check" size={15}/> Saved {formatSavedAt(plan.savedAt)}{showingSaved ? "" : " · updated"}</span><button type="button" className="text-button" onClick={unsavePlan}>Unsave</button></div>
+              : <Button onClick={savePlan}>Save this plan</Button>}
             <a className="btn btn-secondary" href={directionsUrl(home, destination, route.via)} target="_blank" rel="noreferrer"><Icon name="external" size={16}/><span>Practice in Google Maps</span></a>
+            {plan.savedAt && <button type="button" className="text-button recalc" onClick={() => setRefresh((n) => n + 1)} disabled={planning}>{planning ? "Recalculating…" : "Recalculate saved routes"}</button>}
           </div>
-          {retrievedAt && <p className="evac-fires-time">Fire detections from NASA FIRMS, retrieved {timeAgo(retrievedAt)}.</p>}
+          {planError && <p className="place-search-error" role="alert">{planError}</p>}
+          <p className="evac-fires-time">{savedCount ? `${plural(savedCount, "plan")} saved. ` : ""}{retrievedAt ? `Fire detections from NASA FIRMS, retrieved ${timeAgo(retrievedAt)}.` : ""}</p>
         </>}
       </aside>
     </div>
 
-    <section className="section-head"><div><span className="kicker">DURING AN EVACUATION</span><h2>Find official shelters and orders</h2><p>Shelters open only during an emergency, and where they open depends on the fire. Check these official sources when an evacuation is ordered.</p></div></section>
-    <div className="shelters">{([
-      ["Find an open shelter", "American Red Cross shelter map, updated during disasters.", "https://www.redcross.org/get-help/disaster-relief-and-recovery-services/find-an-open-shelter.html", "home"],
-      ["Evacuation orders & zones", "Look up your evacuation zone and live orders on Genasys Protect, used by most California counties.", "https://protect.genasys.com/", "route"],
-      ["CAL FIRE Go! evacuation guide", "What to do when you're told to leave, and what to take.", "https://www.readyforwildfire.org/prepare-for-wildfire/go-evacuation-guide/", "book"],
-    ] as [string, string, string, IconName][]).map(([title, copy, href, icon]) => <a className="card shelter shelter-link" key={title} href={href} target="_blank" rel="noreferrer"><div className="shelter-icon"><Icon name={icon}/></div><div><h3>{title}</h3><p>{copy}</p></div><Icon name="external"/></a>)}</div>
+    {routes && <section className="card directions-card">
+      <div className="card-heading"><div><span className="kicker">TURN-BY-TURN</span><h2>Directions to {shortPlace(destination)}</h2><p>Saved with your plan and printed on the route sheet, so you have them if phones or maps aren't working.</p></div></div>
+      <div className="directions-grid"><DirectionsList title="Primary route" route={routes.primary} tone="primary"/><DirectionsList title="Backup route" route={routes.backup} tone="backup"/></div>
+    </section>}
+
+    <section className="section-head no-print"><div><span className="kicker">DURING AN EVACUATION</span><h2>Find official shelters and orders</h2><p>Shelters open only during an emergency, and where they open depends on the fire. Check these official sources when an evacuation is ordered.</p></div></section>
+    <div className="shelters no-print">{OFFICIAL_LINKS.map(([title, copy, href, icon]) => <a className="card shelter shelter-link" key={title} href={href} target="_blank" rel="noreferrer"><div className="shelter-icon"><Icon name={icon}/></div><div><h3>{title}</h3><p>{copy}</p></div><Icon name="external"/></a>)}</div>
   </div>;
 }
 
+/** Official sources for live orders, shelters, and alerts (used by the planner and the report). */
+const OFFICIAL_LINKS: [string, string, string, IconName][] = [
+  ["Find an open shelter", "American Red Cross shelter map, updated during disasters.", "https://www.redcross.org/get-help/disaster-relief-and-recovery-services/find-an-open-shelter.html", "home"],
+  ["Evacuation orders & zones", "Look up your evacuation zone and live orders on Genasys Protect, used by most California counties.", "https://protect.genasys.com/", "route"],
+  ["CAL FIRE Go! evacuation guide", "What to do when you're told to leave, and what to take.", "https://www.readyforwildfire.org/prepare-for-wildfire/go-evacuation-guide/", "book"],
+];
+
 // Dashboard card: live fire detections around the household's home, the nearest one, and
-// the saved evacuation route. Uses the exact home pin when set, otherwise the city center.
+// the first saved evacuation plan. Uses the exact home pin when set, otherwise the city center.
 const NEARBY_MILES = 50;
 function LocalOverview({ go }: { go:(n:string)=>void }) {
   const { profile } = useHousehold();
   const home = useHomePlace(profile);
   const { fires, retrievedAt, error, loading } = useFires();
-  const saved = profile.evacuationPlanSaved ? profile.evacuation.primary : null;
+  const savedPlans = savedEvacPlans(profile.evacuation);
+  const savedPlan = savedPlans[0] ?? null;
   const at: [number, number] | null = home.place ? [home.place.lat, home.place.lng] : null;
   // Distance from home to each detection, nearest first.
   const ranked = at ? fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((a, b) => a.miles - b.miles) : [];
@@ -665,12 +793,12 @@ function LocalOverview({ go }: { go:(n:string)=>void }) {
   return <section className="card local-card">
     <div className="card-heading"><div><span className="kicker">AROUND YOUR LOCATION</span><h2>Local wildfire overview</h2></div><span className="updated">{retrievedAt ? `Updated ${timeAgo(retrievedAt)}` : loading ? "Loading…" : "Not available"}</span></div>
     {home.place
-      ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={saved ? profile.evacuation.destination : null} route={saved} fires={fires} radiusMiles={NEARBY_MILES}/></MapBoundary>
+      ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={savedPlan?.destination ?? null} route={savedPlan?.primary ?? null} fires={fires} radiusMiles={NEARBY_MILES}/></MapBoundary>
       : <div className="local-map local-map-empty">{home.loading ? "Finding your location…" : <><b>Set your location to see nearby fires</b><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>Set location</Button></>}</div>}
     <div className="map-stats">
       <div><span>Nearest fire detection</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? "Unavailable" : pending || !at ? "—" : nearest ? `${Math.round(nearest.miles)} mi ${directionTo(at, [nearest.f.latitude, nearest.f.longitude])}` : "None in CA"}</b>{nearest?.f.nearest && <small>near {nearest.f.nearest.name}</small>}</div>
       <div><span>Within {NEARBY_MILES} miles</span><b className={!at || error || pending ? "" : nearby ? "warn-text" : "safe-text"}>{error || pending || !at ? "—" : nearby ? plural(nearby, "detection") : "None"}</b><small>last 24 hours</small></div>
-      <div><span>Evacuation route</span>{saved ? <><b>{saved.miles} mi · {formatDuration(saved.minutes * 60)}</b><small>to {profile.evacuation.destination?.label.split(",")[0]}</small></> : <><b>Not saved</b><small><button className="link-button" onClick={() => go("Evacuation")}>Plan your route</button></small></>}</div>
+      <div><span>Evacuation route</span>{savedPlan?.primary ? <><b>{savedPlan.primary.miles} mi · {formatDuration(savedPlan.primary.minutes * 60)}</b><small>to {shortPlace(savedPlan.destination)}{savedPlans.length > 1 ? ` · +${savedPlans.length - 1} more` : ""}</small></> : <><b>Not saved</b><small><button className="link-button" onClick={() => go("Evacuation")}>Plan your route</button></small></>}</div>
     </div>
     {home.approximate && home.place && <p className="local-note">Centered on {profile.location.city || `${profile.location.county} County`}. <button className="link-button" onClick={() => go("Evacuation")}>Set your home address</button> for exact distances.</p>}
     <Button variant="secondary" onClick={() => go("Wildfire Risk")}>Open interactive risk map</Button>
@@ -1034,6 +1162,7 @@ function AdvisorReply({message,asked,onAsk,county}:{message:ChatMessage;asked:Se
 }
 
 function Advisor({score}:{score:number}) {
+  const { readiness } = useReadiness();
   const user = useCurrentUser();
   const { profile } = useHousehold();
   const [messages,setMessages]=useState<ChatMessage[]>([]);
@@ -1078,7 +1207,7 @@ function Advisor({score}:{score:number}) {
         {ADVISOR_QUESTIONS.filter(q=>q.category===category).map(q=><button className={asked.has(q.id)?"asked":""} disabled={typing} onClick={()=>ask(q.id)} key={q.id}>{asked.has(q.id)&&<Icon name="check" size={11}/>}{q.question}</button>)}
       </div>
       <form className="chat-input" onSubmit={e=>{e.preventDefault();submit()}}><input value={draft} maxLength={200} placeholder="Ask about your readiness plan..." aria-label="Ask the advisor a question" onChange={e=>setDraft(e.target.value)}/><button type="submit" aria-label="Send" disabled={typing||!draft.trim()}><Icon name="arrow"/></button></form>
-    </section><aside className="advisor-recs"><span className="kicker">RECOMMENDED FOR YOU</span><h2>Turn guidance into action</h2>{recommendations.slice(0,2).map(r=><article className="card advisor-card" key={r.title}><Badge tone="orange">{r.level.toUpperCase()}</Badge><h3>{r.title}</h3><div><span>Why this matters</span><p>{r.why}</p></div><div className="impact"><span>Estimated effort <b>{r.time}</b></span><span>Readiness impact <b>+{r.points} pts</b></span></div><div className="source"><Icon name="shield" size={14}/> Verified · {r.source}</div></article>)}</aside></div>
+    </section><aside className="advisor-recs"><span className="kicker">RECOMMENDED FOR YOU</span><h2>Turn guidance into action</h2>{readiness.next.length===0?<p className="next-empty"><Icon name="check"/> Every task in your plan is done.</p>:readiness.next.slice(0,2).map(t=><article className="card advisor-card" key={t.id}><Badge tone="orange">{t.category.toUpperCase()}</Badge><h3>{t.title}</h3><div><span>Why this matters</span><p>{t.why}</p></div><div className="impact"><span>Estimated effort <b>{t.time}</b></span><span>Readiness impact <b>+{scoreGain(readiness,t)} pts</b></span></div><div className="source"><Icon name="shield" size={14}/> Verified · {t.source}</div><TaskAction task={t} compact/></article>)}</aside></div>
     <div className="ai-disclaimer"><b>Advisor answers are not emergency alerts.</b> They explain preparedness guidance and never replace evacuation orders. Follow local authorities during an emergency.</div>
   </div>;
 }
@@ -1239,15 +1368,6 @@ function DecisionGame() {
   </div>;
 }
 
-function Progress({score,complete}:{score:number;complete:string[]}) {
-  const categories=[["Evacuation",80],["Emergency Supplies",65],["Communication",55],["Pets",40],["Transportation",90],["Household Needs",75]];
-  return <div><PageTitle kicker="READINESS OVER TIME" title="Your Preparedness Progress" copy="See how small completed actions are making your household more ready."/>
-    <div className="metric-grid"><div className="card big-metric"><span>OVERALL COMPLETION</span><b>{Math.min(68+complete.length*4,100)}%</b><small>+8% this month</small></div><div className="card big-metric"><span>READINESS SCORE</span><b>{score}<em>/100</em></b><small>Good preparedness</small></div><div className="card big-metric"><span>TASKS COMPLETED</span><b>{12+complete.length}</b><small>of 21 recommended</small></div></div>
-    <div className="progress-layout"><section className="card chart-card"><div className="card-heading"><div><span className="kicker">SCORE HISTORY</span><h2>Your readiness is trending up</h2></div><Badge>+24 POINTS</Badge></div><div className="line-chart"><div className="y-labels"><span>80</span><span>60</span><span>40</span></div><svg viewBox="0 0 600 220" preserveAspectRatio="none"><path className="chart-area" d="M20 175 L160 145 L300 112 L440 78 L580 42 L580 210 L20 210Z"/><path className="chart-line" d="M20 175 L160 145 L300 112 L440 78 L580 42"/>{[[20,175],[160,145],[300,112],[440,78],[580,42]].map(([x,y])=><circle key={x} cx={x} cy={y} r="5"/>)}</svg><div className="x-labels"><span>June<b>48</b></span><span>July<b>57</b></span><span>August<b>64</b></span><span>September<b>72</b></span><span>Now<b>{score}</b></span></div></div></section>
-    <section className="card category-card"><span className="kicker">CATEGORY PROGRESS</span><h2>Where you're strongest</h2>{categories.map(([n,v])=><div className="category-row" key={n}><div><span>{n}</span><b>{v}%</b></div><div className="progress"><i style={{width:`${v}%`}}/></div></div>)}</section></div>
-  </div>;
-}
-
 function Evidence() {
   const sources=[
     ["Keep an emergency kit ready for evacuation.","California Governor's Office of Emergency Services","Emergency Preparedness Guide","Updated March 2024","Emergency supplies"],
@@ -1262,71 +1382,805 @@ function Evidence() {
   </div>;
 }
 
-function Report({score}:{score:number}) {
-  const household = `${possessive(useCurrentUser().name)} household`;
+// ---- preparedness report --------------------------------------------------------
+// A household emergency plan built entirely from the household's own data: what to do and
+// who to call in an emergency first, then readiness analysis, priorities, and local fire
+// context. Designed to print cleanly (Print / Save as PDF) so a copy can live in the go-bag.
+
+/** 1st, 2nd, 3rd, 4th … */
+const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][(n % 100 > 10 && n % 100 < 14) || n % 10 > 3 ? 0 : n % 10]}`;
+
+/** Wording for the readiness score, shared by the report cover. */
+function scoreBand(score: number) {
+  return score >= 85 ? "STRONG PREPAREDNESS" : score >= 65 ? "GOOD PREPAREDNESS" : score >= 40 ? "FAIR PREPAREDNESS" : "GETTING STARTED";
+}
+
+// The county's historical fire season (CAL FIRE incidents 2013–2019), loaded on demand.
+function useCountyFireHistory(county: string) {
+  const [state, setState] = useState<{ county: string; summary: HistorySummary | null; period: string } | null>(null);
+  useEffect(() => {
+    if (!county) return;
+    let cancelled = false;
+    loadFireHistory().then((h) => { if (!cancelled) setState({ county, summary: summarize(h, county), period: `${h.years[0]}–${h.years[1]}` }); }, () => { if (!cancelled) setState({ county, summary: null, period: "" }); });
+    return () => { cancelled = true; };
+  }, [county]);
+  return state?.county === county ? state : null;
+}
+
+function ReportSection({ title, kicker, children, className = "" }: { title: string; kicker?: string; children: ReactNode; className?: string }) {
+  return <section className={`report-section ${className}`}>{kicker && <span className="kicker">{kicker}</span>}<h2>{title}</h2>{children}</section>;
+}
+
+function Report({ score, go }: { score: number; go: (n: string) => void }) {
+  const user = useCurrentUser();
+  const household = `${possessive(user.name)} household`;
   const { profile } = useHousehold();
   const a = analyzeHousehold(profile);
-  const county = countyLabel(profile) || "Location not set";
-  const strengths = a.strengths.length ? a.strengths.slice(0, 3) : ["Household profile started"];
-  const priorityGaps = a.gaps.slice(0, 3).map(g => g.title);
-  const summary = `${plural(a.peopleCount, "person")}${profile.pets.length ? ` and ${plural(profile.pets.length, "pet")}` : ""} in this plan. ${a.strengths.length ? `Strongest area: ${strengths[0].toLowerCase()}.` : "Your plan is just getting started."} ${a.gaps.length ? `${plural(a.gaps.length, "gap")} remain${a.gaps.length === 1 ? "s" : ""}, led by: ${a.gaps[0].title.toLowerCase()}.` : "No gaps remain in your household profile."}`;
-  const [generated,setGenerated]=useState(false),[loading,setLoading]=useState(false);
-  const generate=()=>{setLoading(true);window.setTimeout(()=>{setLoading(false);setGenerated(true)},1200)};
-  if(!generated)return <div><PageTitle kicker="PERSONALIZED SUMMARY" title="Your Family Preparedness Report" copy="Turn your profile and readiness progress into a clear, shareable household action plan."/><section className="card report-hero"><div className="report-illustration"><Icon name="file" size={48}/><i/></div><Badge tone="blue">AI-ASSISTED · EVIDENCE-GROUNDED</Badge><h2>A practical plan your whole family can use</h2><p>Your report summarizes strengths, priority gaps, evacuation planning, household needs, and next steps — with a verified source for every recommendation.</p><div className="report-features"><span><Icon name="check"/> Household-specific</span><span><Icon name="check"/> Source-linked</span><span><Icon name="check"/> Easy to share</span></div><Button onClick={generate} disabled={loading}>{loading?<><span className="spinner"/> Generating your report...</>:"Generate Report"}</Button><small>Uses your {a.completeness}% complete household profile. You can update it anytime.</small></section></div>;
-  return <div><PageTitle kicker="GENERATED JUST NOW" title="Your Family Preparedness Report" copy={`Personalized for ${household} · ${county}`}/>
-    <div className="report-actions"><Button variant="secondary" icon="download">Download Report</Button><Button variant="secondary">Share Report</Button><Button>Update My Plan</Button></div>
-    <section className="report-doc"><div className="report-cover"><div className="brand"><BrandMark/><b>ReadyCA</b></div><span>HOUSEHOLD READINESS</span><div className="report-score">{score}<small>/ 100</small></div><Badge>GOOD PREPAREDNESS</Badge><p>Prepared for {household}<br/>{locationLong(profile)}</p></div>
-    <div className="report-body"><h2>Executive Summary</h2><p>{summary}</p><div className="report-cols"><div><span className="kicker">STRENGTHS</span>{strengths.map(x=><p key={x}><Icon name="check" size={16}/>{x}</p>)}</div><div><span className="kicker">PRIORITY GAPS</span>{priorityGaps.length?priorityGaps.map(x=><p key={x}><i/> {x}</p>):<p><Icon name="check" size={16}/>No open gaps</p>}</div></div>
-    <h2>Household Readiness Analytics</h2><div className="report-analytics"><div className="radar-card"><svg viewBox="0 0 180 160"><g className="radar-grid"><polygon points="90,12 160,55 135,140 45,140 20,55"/><polygon points="90,36 137,65 120,120 60,120 43,65"/><line x1="90" y1="12" x2="90" y2="82"/><line x1="160" y1="55" x2="90" y2="82"/><line x1="135" y1="140" x2="90" y2="82"/><line x1="45" y1="140" x2="90" y2="82"/><line x1="20" y1="55" x2="90" y2="82"/></g><polygon className="radar-value" points="90,27 147,60 126,126 65,112 38,62"/><g className="radar-points">{[[90,27],[147,60],[126,126],[65,112],[38,62]].map(([x,y])=><circle cx={x} cy={y} r="3" key={x}/>)}</g></svg><div className="radar-labels"><span>Evacuation</span><span>Transport</span><span>Supplies</span><span>Pets</span><span>Communication</span></div></div><div className="projection-card"><span className="kicker">PROJECTED READINESS</span><div><b>{score}</b><Icon name="arrow"/><strong>93</strong></div><p>Complete your top three recommended actions to gain a projected <b>+21 points.</b></p><div className="mini-trend"><i/><i/><i/><i/><i/></div></div><div className="resource-matrix"><span className="kicker">RESOURCE COMPLETENESS</span>{RESOURCE_CATALOG.map(c=>[c.name.split(" ")[0],Math.round(c.items.filter(i=>profile.resources[i.name]?.status==="ready").length/c.items.length*100)] as [string,number]).map(([n,v])=><div key={n}><span>{n}</span><div className="progress"><i style={{width:`${v}%`}}/></div><b>{v}%</b></div>)}</div><div className="exposure-card"><span className="kicker">LOCAL RISK EXPOSURE</span><div className="exposure-map"><i/><span>HOME</span><b>MODERATE</b></div><small>No active evacuation order · {county}</small></div></div>
-    <h2>Top 3 actions for fastest improvement</h2><div className="top-actions">{recommendations.slice(0,3).map((r,i)=><span key={r.title}><i>{i+1}</i>{r.title}<b>+{r.points}</b></span>)}</div><h2>Recommended Action Plan</h2>{recommendations.map((r,i)=><div className="action-line" key={r.title}><span>{i+1}</span><div><b>{r.title}</b><small>{r.level} · {r.time} · Supporting source: {r.source}</small></div><strong>+{r.points} pts</strong></div>)}</div></section>
+  const plans = savedEvacPlans(profile.evacuation);
+  const firstPlan = plans[0] ?? null;
+  const fireHistory = useCountyFireHistory(profile.location.county);
+  const home = useHomePlace(profile);
+  const { fires, retrievedAt, error: firesError } = useFires();
+  const [shareNote, setShareNote] = useState<string | null>(null);
+  const generated = new Date();
+
+  // Everyone in the plan, the account holder first.
+  const people = [{ id: OWNER_ID, name: `${user.firstName || "You"} (you)`, ...profile.owner }, ...profile.members];
+  const nameFor = (id: string) => people.find((m) => m.id === id)?.name ?? "Unassigned";
+  // Supplies grouped by where they're kept, the question people actually have when leaving.
+  const byLocation = new Map<string, string[]>();
+  for (const item of ALL_RESOURCES) {
+    const r = profile.resources[item.name];
+    if (!r || r.status === "missing") continue;
+    const where = r.location.trim() || "Location not recorded";
+    byLocation.set(where, [...(byLocation.get(where) ?? []), `${item.name}${r.quantity ? ` (${r.quantity})` : ""}${r.status === "attention" ? " · needs attention" : ""}`]);
+  }
+  const missingSupplies = ALL_RESOURCES.filter((i) => (profile.resources[i.name]?.status ?? "missing") === "missing").map((i) => i.name);
+  const { readiness } = useReadiness();
+  const areas: [string, number][] = readiness.categories.map((c) => [c.category, c.pct]);
+  const topGaps = readiness.next.slice(0, 5);
+  const gapPoints = topGaps.reduce((sum, t) => sum + scoreGain(readiness, t), 0);
+  // Live fire picture around home.
+  const at: [number, number] | null = home.place ? [home.place.lat, home.place.lng] : null;
+  const nearest = at ? fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((x, y) => x.miles - y.miles)[0] : undefined;
+  const nearbyCount = at ? fires.filter((f) => milesBetween(at, [f.latitude, f.longitude]) <= NEARBY_MILES).length : 0;
+  const fh = fireHistory?.summary;
+  // "Before you leave": this household's specifics first, then CAL FIRE's Go! guide steps.
+  const kit = ["72-hour emergency kit", "First aid kit", "Identification copies"].map((n) => [n, profile.resources[n]] as const).filter(([, r]) => r && r.status !== "missing");
+  const bestVehicle = [...profile.vehicles].sort((x, y) => y.level - x.level)[0];
+  const outOfArea = profile.contacts.find((c) => c.kind === "Out-of-area contact") ?? profile.contacts[0];
+  const beforeYouLeave = [
+    ...people.filter((m) => m.supportNeeds).map((m) => `Help ${m.name.replace(" (you)", "")}: ${m.supportNeeds.toLowerCase()}`),
+    ...(profile.pets.length ? [`Load ${profile.pets.map((pet) => pet.name).join(" and ")} in carriers, with food and records`] : []),
+    ...kit.map(([n, r]) => `Grab the ${n.toLowerCase()}${r!.location ? ` (${r!.location.toLowerCase()})` : ""}`),
+    "Medications, glasses, phone chargers, and the go-bags",
+    ...(bestVehicle ? [`Take the ${bestVehicle.name} (${bestVehicle.power === "Electric" ? "charge" : "fuel"} ${bestVehicle.level}%)`] : []),
+    "Close windows and doors but leave them unlocked; shut off gas at the meter; leave lights on",
+    `Tell ${outOfArea ? outOfArea.name : "an out-of-area contact"} where you're going`,
+  ];
+
+  // Plain-text version for Share: the essentials someone needs on their phone.
+  const shareText = [
+    `${household} wildfire plan (ReadyCA)`,
+    `Location: ${locationLong(profile)}`,
+    `Meeting point: ${profile.meetingPoint || "not set"}`,
+    ...plans.map((p) => `${p.name}: ${p.destination!.label} · ${p.primary!.miles} mi, ${formatDuration(p.primary!.minutes * 60)} via ${p.primary!.roads.slice(0, 2).join(", ") || "local roads"}${p.backup ? ` (backup ${p.backup.miles} mi)` : ""}`),
+    ...(profile.contacts.length ? ["Contacts:", ...profile.contacts.map((c) => `- ${c.name} (${c.kind})${c.detail ? `: ${c.detail}` : ""}`)] : []),
+    "In a life-threatening emergency, call 911. Follow official evacuation orders.",
+  ].join("\n");
+  const share = async () => {
+    try {
+      if (navigator.share) { await navigator.share({ title: `${household} wildfire plan`, text: shareText }); return; }
+      await navigator.clipboard.writeText(shareText);
+      setShareNote("Plan summary copied. Paste it into a text or email to your household.");
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return; // closed the share sheet
+      setShareNote("Couldn't share automatically. Use Print / Save as PDF instead.");
+    }
+  };
+
+  return <div className="report-page">
+    <PageTitle kicker="PERSONALIZED SUMMARY" title="Your Family Preparedness Report" copy={`Personalized for ${household} · ${countyLabel(profile) || "Location not set"} · Generated ${generated.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`}/>
+    <div className="report-toolbar no-print">
+      <Button icon="download" onClick={() => window.print()}>Print / Save as PDF</Button>
+      <Button variant="secondary" icon="external" onClick={share}>Share plan</Button>
+      <Button variant="secondary" icon="home" onClick={() => go("My Household")}>Update household</Button>
+      <Button variant="secondary" icon="route" onClick={() => go("Evacuation")}>Edit evacuation plans</Button>
+      {shareNote && <span className="report-share-note" role="status">{shareNote}</span>}
+    </div>
+
+    <article className="report-doc report-v2">
+      <header className="report-cover">
+        <div className="brand"><BrandMark/><b>ReadyCA</b></div>
+        <span className="report-cover-kicker">HOUSEHOLD WILDFIRE PLAN</span>
+        <div className="report-score">{score}<small>/ 100</small></div>
+        <Badge>{scoreBand(score)}</Badge>
+        <dl className="report-cover-facts">
+          <div><dt>Prepared for</dt><dd>{household}</dd></div>
+          <div><dt>Location</dt><dd>{locationLong(profile)}</dd></div>
+          <div><dt>Household</dt><dd>{plural(a.peopleCount, "person")}{profile.pets.length ? ` · ${plural(profile.pets.length, "pet")}` : ""}</dd></div>
+          <div><dt>Profile complete</dt><dd>{a.completeness}%</dd></div>
+          {fh?.season && <div><dt>Be ready by</dt><dd>End of {MONTHS_LONG[fh.season.readyBy]}</dd></div>}
+        </dl>
+        <p className="report-cover-note">Call 911 for life-threatening emergencies. Always follow official evacuation orders.</p>
+      </header>
+
+      <div className="report-body">
+        <ReportSection kicker="KEEP THIS HANDY" title="In an emergency" className="report-emergency">
+          <div className="report-grid">
+            <div className="report-box">
+              <h3><Icon name="route" size={16}/> Where we go</h3>
+              {plans.length ? plans.map((p) => <div className="report-plan" key={p.id}>
+                <b>{p.name}</b>
+                <span>{p.destination!.label}</span>
+                <small>Primary: {p.primary!.miles} mi · {formatDuration(p.primary!.minutes * 60)}{p.primary!.roads.length ? ` via ${p.primary!.roads.join(", ")}` : ""}</small>
+                {p.backup ? <small>Backup: {p.backup.miles} mi · {formatDuration(p.backup.minutes * 60)}{p.backup.roads.length ? ` via ${p.backup.roads.join(", ")}` : ""}</small> : <small>No separate backup route found</small>}
+              </div>) : <p className="report-missing">No saved evacuation plan. <button className="link-button no-print" onClick={() => go("Evacuation")}>Plan your routes</button></p>}
+              <div className="report-kv"><span>Meeting point</span><b>{profile.meetingPoint || <em>Not set</em>}</b></div>
+            </div>
+            <div className="report-box">
+              <h3><Icon name="phone" size={16}/> Who to contact</h3>
+              {profile.contacts.length ? <ul className="report-list">{profile.contacts.map((c) => <li key={c.id}><b>{c.name}</b><span>{c.kind}{c.detail ? ` · ${c.detail}` : ""}</span></li>)}</ul> : <p className="report-missing">No contacts saved.</p>}
+              {!profile.contacts.some((c) => c.kind === "Out-of-area contact") && <p className="report-missing">Add an out-of-area contact: local phone lines often jam during a regional emergency.</p>}
+            </div>
+            <div className="report-box">
+              <h3><Icon name="users" size={16}/> Who's evacuating</h3>
+              <ul className="report-list">{people.map((m) => <li key={m.id}><b>{m.name}</b><span>{memberLabel(m)}{m.supportNeeds ? ` · Needs: ${m.supportNeeds}` : ""}</span><i className={m.planReady ? "ok" : "todo"}>{m.planReady ? "Ready" : "Not confirmed"}</i></li>)}
+                {profile.pets.map((pet) => { const todo = PET_CHECKS.filter(([k]) => !pet.checks[k]).map(([, l]) => l.toLowerCase()); return <li key={pet.id}><b>{pet.name}</b><span>{pet.species}{todo.length ? ` · Still needs: ${todo.join(", ")}` : ""}</span><i className={todo.length ? "todo" : "ok"}>{todo.length ? "Not ready" : "Ready"}</i></li>; })}</ul>
+            </div>
+            <div className="report-box">
+              <h3><Icon name="shield" size={16}/> Who does what</h3>
+              <ul className="report-list">{ROLES.map((role) => <li key={role}><b>{role}</b><span>{profile.roles[role] ? nameFor(profile.roles[role]) : <em>Unassigned</em>}</span></li>)}</ul>
+            </div>
+            <div className="report-box">
+              <h3><Icon name="car" size={16}/> Vehicles</h3>
+              {profile.vehicles.length ? <ul className="report-list">{profile.vehicles.map((v) => <li key={v.id}><b>{v.name}</b><span>{v.seats} seats · {v.power === "Electric" ? "Charge" : "Fuel"} {v.level}%</span><i className={v.level >= 50 ? "ok" : "todo"}>{v.level >= 50 ? "OK" : v.power === "Electric" ? "Charge" : "Refuel"}</i></li>)}</ul> : <p className="report-missing">No vehicle added.</p>}
+              <div className="report-kv"><span>Seats for everyone</span><b className={a.seats >= a.seatsNeeded ? "safe-text" : "warn-text"}>{a.seats} seats for {a.seatsNeeded} people and pets</b></div>
+            </div>
+            <div className="report-box">
+              <h3><Icon name="check" size={16}/> Before you leave</h3>
+              <ul className="report-checklist">{beforeYouLeave.map((t) => <li key={t}>{t}</li>)}</ul>
+            </div>
+            <div className="report-box report-box-wide">
+              <h3><Icon name="box" size={16}/> Where supplies are</h3>
+              {byLocation.size ? <ul className="report-list">{[...byLocation].map(([where, items]) => <li key={where}><b>{where}</b><span>{items.join(", ")}</span></li>)}</ul> : <p className="report-missing">No supplies recorded yet.</p>}
+              {missingSupplies.length > 0 && <p className="report-missing">Still missing: {missingSupplies.join(", ")}.</p>}
+            </div>
+          </div>
+        </ReportSection>
+
+        <ReportSection kicker="WHERE YOU STAND" title="Readiness by area">
+          <div className="report-areas">{areas.map(([name, value]) => <div className="report-area" key={name}><span>{name}</span><div className="progress" role="img" aria-label={`${name}: ${value}%`}><i style={{ width: `${value}%` }} className={value < 50 ? "low" : ""}/></div><b>{value}%</b></div>)}</div>
+          {a.strengths.length > 0 && <p className="report-strengths"><b>Strengths:</b> {a.strengths.join(" · ")}</p>}
+        </ReportSection>
+
+        <ReportSection kicker="DO THESE NEXT" title="Priority actions">
+          {topGaps.length ? <>
+            <ol className="report-actions-list">{topGaps.map((t) => { const gain = scoreGain(readiness, t); return <li key={t.id}><div><b>{t.title}</b><span>{t.why}</span></div><strong>+{gain} {gain === 1 ? "pt" : "pts"}</strong></li>; })}</ol>
+            {gapPoints > 0 && <p className="report-note">Completing these {topGaps.length === 1 ? "action" : `${topGaps.length} actions`} adds about <b>+{gapPoints} points</b> to your readiness score{readiness.next.length > topGaps.length ? `; ${plural(readiness.next.length - topGaps.length, "more task")} ${readiness.next.length - topGaps.length === 1 ? "remains" : "remain"} after that` : ""}.</p>}
+          </> : <p className="report-note"><Icon name="check" size={15}/> No open gaps in your household profile. Review it before each fire season.</p>}
+        </ReportSection>
+
+        <ReportSection kicker="LOCAL CONTEXT" title={`Wildfire in ${countyLabel(profile) || "your area"}`}>
+          <div className="report-grid two">
+            <div className="report-box">
+              <h3><Icon name="clock" size={16}/> Fire season</h3>
+              {!profile.location.county ? <p className="report-missing">Set your county to see its fire history.</p>
+                : !fireHistory ? <p className="report-note">Loading fire history…</p>
+                : !fh ? <p className="report-missing">Fire history couldn't be loaded.</p>
+                : fh.season ? <>
+                  <p className="report-big">Be ready by the end of {MONTHS_LONG[fh.season.readyBy]}</p>
+                  <p className="report-note">{Math.round(fh.season.share * 100)}% of fires here started {MONTHS_LONG[fh.season.start]} through {MONTHS_LONG[fh.season.end]}, most in {MONTHS_LONG[fh.season.peak]}. {plural(fh.fires, "fire")} recorded {fireHistory.period}{fh.rank ? ` (${fh.rank === 1 ? "the most" : `${ordinal(fh.rank)} most`} of 58 counties)` : ""}{fh.largest[0] ? `; largest: ${fh.largest[0].name} (${fh.largest[0].year}), ${Math.round(fh.largest[0].acres).toLocaleString()} acres` : ""}.</p>
+                </> : <p className="report-note">{plural(fh.fires, "fire")} recorded {fireHistory.period}: too few to show a season. Fires can start in any month.</p>}
+            </div>
+            <div className="report-box">
+              <h3><Icon name="flame" size={16}/> Right now</h3>
+              {firesError ? <p className="report-missing">Live fire detections are unavailable.</p>
+                : !retrievedAt || !at ? <p className="report-note">Loading live detections…</p>
+                : <>
+                  <p className="report-big">{nearbyCount ? `${plural(nearbyCount, "fire detection")} within ${NEARBY_MILES} miles` : `No fire detections within ${NEARBY_MILES} miles`}</p>
+                  <p className="report-note">{nearest ? `Nearest: ${Math.round(nearest.miles)} mi ${directionTo(at, [nearest.f.latitude, nearest.f.longitude])}${nearest.f.nearest ? ` near ${nearest.f.nearest.name}` : ""}. ` : "No detections in California. "}NASA FIRMS satellite data from the last 24 hours, retrieved {timeAgo(retrievedAt)}{home.approximate ? `, measured from the center of ${profile.location.city || countyLabel(profile)}` : ""}. Conditions change quickly; check official sources.</p>
+                </>}
+            </div>
+          </div>
+        </ReportSection>
+
+        {firstPlan && <ReportSection kicker="TURN-BY-TURN" title={`Directions: ${firstPlan.name}`} className="report-directions">
+          <p className="report-note">From {profile.evacuation.home?.label} to {firstPlan.destination!.label}. Saved {formatSavedAt(firstPlan.savedAt!)}. Routes don't know about closures; follow officials' directions.</p>
+          <div className="directions-grid"><DirectionsList title="Primary route" route={fromSavedRoute(firstPlan.primary!)} tone="primary"/><DirectionsList title="Backup route" route={firstPlan.backup ? fromSavedRoute(firstPlan.backup) : null} tone="backup"/></div>
+        </ReportSection>}
+
+        <ReportSection kicker="OFFICIAL SOURCES" title="Alerts, orders, and shelters">
+          <ul className="report-links">
+            <li><b>Emergency alerts:</b> sign up for your county's alerts at <a href="https://calalerts.org/" target="_blank" rel="noreferrer">calalerts.org</a></li>
+            {OFFICIAL_LINKS.map(([title, copy, href]) => <li key={href}><b>{title}:</b> {copy} <a href={href} target="_blank" rel="noreferrer">{href.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, "")}</a></li>)}
+          </ul>
+        </ReportSection>
+
+        <footer className="report-footer">Generated by ReadyCA on {generated.toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" })} from your household profile. Fire history: CAL FIRE incident records{fireHistory?.period ? ` ${fireHistory.period}` : ""}. Live detections: NASA FIRMS. Routes: OpenStreetMap contributors via OSRM. This plan supports, and never replaces, instructions from emergency officials.</footer>
+      </div>
+    </article>
   </div>;
 }
 
-function PreparednessPlan({complete,completeTask}:{complete:string[];completeTask:(t:string,p:number)=>void}) {
-  return <div><PageTitle kicker="YOUR ACTION PLAN" title="Preparedness Plan" copy="A prioritized checklist built from your household needs and readiness gaps."/><div className="plan-list">{recommendations.map((r,i)=><div className={`card plan-row ${complete.includes(r.title)?"is-done":""}`} key={r.title}><span className="plan-number">{complete.includes(r.title)?<Icon name="check"/>:i+1}</span><div><Badge tone={i===0?"orange":"blue"}>{r.level.toUpperCase()}</Badge><h3>{r.title}</h3><p>{r.why}</p><div className="source"><Icon name="shield" size={14}/> {r.source} · {r.time}</div></div><strong>+{r.points} pts</strong><Button disabled={complete.includes(r.title)} onClick={()=>completeTask(r.title,r.points)}>{complete.includes(r.title)?"Completed":"Complete task"}</Button></div>)}</div></div>;
+// ---- shared readiness UI ------------------------------------------------------
+
+/** "Oct 24" (adds the year when it isn't this year). */
+function formatDate(iso: string) {
+  const d = new Date(`${iso.slice(0, 10)}T12:00:00`);
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
 }
 
-function AccountSettings({onSignIn}:{onSignIn:()=>void}) {
+const CATEGORY_ICON: Record<TaskCategory, IconName> = { Evacuation: "route", Communication: "phone", Household: "users", Supplies: "box", Transportation: "car", Pets: "pet", "Home protection": "shield" };
+
+// What a task's button does: go where the task is done, open the official site that does
+// it, or check it off. Automatic tasks can't be checked off by hand; they complete when the
+// household profile shows the work is done.
+function TaskAction({ task, compact = false }: { task: TaskState; compact?: boolean }) {
+  const { setTaskDone, go } = useReadiness();
+  if (task.done) {
+    if (task.auto) return <span className="task-auto-done"><Icon name="check" size={14}/> {compact ? "Done" : "Done automatically"}</span>;
+    return <button type="button" className="text-button task-undo" onClick={() => setTaskDone(task.id, false)}>Undo</button>;
+  }
+  const label = task.page === "Preparedness Report" ? "Open report" : task.page ? `Go to ${task.page === "My Household" ? "household" : task.page.toLowerCase()}` : "";
+  return <div className="task-actions">
+    {task.link && <a className="btn btn-secondary" href={task.link.href} target="_blank" rel="noreferrer"><span>{task.link.label}</span><Icon name="external" size={14}/></a>}
+    {task.auto
+      ? task.page && <Button variant="secondary" onClick={() => go(task.page!)}>{label} <Icon name="arrow"/></Button>
+      : <>{task.page && !compact && <Button variant="ghost" onClick={() => go(task.page!)}>{label}</Button>}<Button onClick={() => setTaskDone(task.id, true)}><Icon name="check" size={15}/> Mark done</Button></>}
+  </div>;
+}
+
+/** Progress bar toward the next score band, with the band thresholds marked. */
+function BandMeter({ score }: { score: number }) {
+  return <div className="band-meter" role="img" aria-label={`Score ${score} of 100`}>
+    <div className="band-track"><i style={{ width: `${score}%` }}/>{BANDS.slice(1).map((b) => <span key={b.min} style={{ left: `${b.min}%` }} className={score >= b.min ? "reached" : ""}/>)}</div>
+    <div className="band-labels">{BANDS.map((b, i) => <small key={b.min} style={{ left: `${b.min}%` }} className={i === 0 ? "first" : ""}><span className="band-full">{b.label}</span><span className="band-short">{["Start", "Building", "Good", "Strong"][i]}</span></small>)}</div>
+  </div>;
+}
+
+// Where the household is relative to its county's fire season (from CAL FIRE history):
+// how many days until the "be ready by" date, or that the season is under way.
+function useSeasonCountdown() {
+  const { profile } = useHousehold();
+  const history = useCountyFireHistory(profile.location.county);
+  const season = history?.summary?.season ?? null;
+  return useMemo(() => {
+    if (!profile.location.county) return { state: "no-location" as const };
+    if (!history) return { state: "loading" as const };
+    if (!season) return { state: "no-season" as const };
+    return { state: "ok" as const, ...countdown(season) };
+  }, [profile.location.county, history, season]);
+}
+
+function countdown(season: FireSeason, now = new Date()) {
+  const range = `${MONTHS[season.start]}–${MONTHS[season.end]}`;
+  if (inSeason(season, now.getMonth())) {
+    const endYear = season.end < now.getMonth() ? now.getFullYear() + 1 : now.getFullYear();
+    return { season, range, inSeason: true, readyBy: null as Date | null, days: Math.ceil((new Date(endYear, season.end + 1, 1).getTime() - now.getTime()) / 86_400_000) };
+  }
+  let start = new Date(now.getFullYear(), season.start, 1);
+  if (start <= now) start = new Date(now.getFullYear() + 1, season.start, 1);
+  const readyBy = new Date(start.getFullYear(), start.getMonth(), 0); // last day of the month before
+  return { season, range, inSeason: false, readyBy, days: Math.max(0, Math.ceil((readyBy.getTime() - now.getTime()) / 86_400_000)) };
+}
+
+// Live fire picture around home, using the household's alert radius.
+function useLocalFireStatus() {
+  const { profile } = useHousehold();
+  const home = useHomePlace(profile);
+  const { fires, error, loading, retrievedAt } = useFires();
+  const radius = profile.preferences.fireRadiusMiles;
+  if (error) return { state: "error" as const, radius };
+  if (loading || !home.place) return { state: home.place || home.loading || loading ? "loading" as const : "no-location" as const, radius };
+  const at: [number, number] = [home.place.lat, home.place.lng];
+  const ranked = fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((a, b) => a.miles - b.miles);
+  const nearby = ranked.filter((r) => r.miles <= radius);
+  const nearest = ranked[0] ?? null;
+  return { state: nearby.length ? (nearby[0].miles <= 15 ? "near" as const : "watch" as const) : "clear" as const, radius, nearby: nearby.length, nearest, direction: nearest ? directionTo(at, [nearest.f.latitude, nearest.f.longitude]) : "", retrievedAt, approximate: home.approximate };
+}
+
+// Header badge: the live local fire status (it used to always say "MODERATE RISK").
+function LocalStatusBadge({ onClick }: { onClick: () => void }) {
+  const s = useLocalFireStatus();
+  const [tone, label, title] =
+    s.state === "near" ? ["orange", "FIRE NEARBY", `Fire detected ${Math.round(s.nearest!.miles)} mi ${s.direction} of home`]
+    : s.state === "watch" ? ["orange", "FIRE ACTIVITY", `${plural(s.nearby!, "fire detection")} within ${s.radius} mi`]
+    : s.state === "clear" ? ["green", "NO NEARBY FIRES", `No satellite fire detections within ${s.radius} mi in the last 24 hours`]
+    : s.state === "error" ? ["gray", "FIRE DATA OFFLINE", "Live fire detections are unavailable right now"]
+    : s.state === "no-location" ? ["gray", "SET LOCATION", "Set your location to see nearby fires"]
+    : ["gray", "CHECKING…", "Checking live fire detections"];
+  return <button type="button" className={`status-badge badge badge-${tone}`} onClick={onClick} title={title} aria-label={`Local fire status: ${title}. Open the wildfire risk map.`}><span className="status-dot"/>{label}</button>;
+}
+
+// ---- notifications ------------------------------------------------------------
+
+type Notice = { id: string; tone: "critical" | "action" | "info"; icon: IconName; title: string; copy: string; page?: string };
+
+// Read state is kept per account on this device, so the bell only shows what's new.
+const readStore = {
+  key: (user: string) => `readyca-read-${user}`,
+  get(user: string): string[] { try { return JSON.parse(localStorage.getItem(this.key(user)) ?? "[]"); } catch { return []; } },
+  set(user: string, ids: string[]) { try { localStorage.setItem(this.key(user), JSON.stringify(ids.slice(-200))); } catch { /* storage unavailable */ } window.dispatchEvent(new Event("readyca-read")); },
+};
+function useReadIds(user: string) {
+  const [ids, setIds] = useState(() => readStore.get(user));
+  useEffect(() => { const sync = () => setIds(readStore.get(user)); sync(); window.addEventListener("readyca-read", sync); return () => window.removeEventListener("readyca-read", sync); }, [user]);
+  return ids;
+}
+
+// Notifications built from live data and the household's plan, filtered by its preferences.
+function useNotices(): Notice[] {
+  const { profile } = useHousehold();
+  const { readiness } = useReadiness();
+  const fire = useLocalFireStatus();
+  const season = useSeasonCountdown();
+  const prefs = profile.preferences;
+  const out: Notice[] = [];
+  if (prefs.fireAlerts && (fire.state === "near" || fire.state === "watch")) {
+    out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area", copy: `${plural(fire.nearby!, "satellite fire detection")} within ${fire.radius} mi; nearest ${Math.round(fire.nearest!.miles)} mi ${fire.direction}${fire.nearest!.f.nearest ? ` near ${fire.nearest!.f.nearest.name}` : ""}. Check official orders.` });
+  }
+  if (prefs.seasonReminders && season.state === "ok") {
+    if (season.inSeason) out.push({ id: `season-on-${new Date().getFullYear()}-${season.season.start}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: "Fire season is under way", copy: `Most fires in your county start ${season.range}. Keep go-bags packed and vehicles fueled.` });
+    else if (season.days <= 60) out.push({ id: `season-${season.readyBy!.getFullYear()}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: `${season.days} days until fire season`, copy: `Aim to finish your top tasks by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}.` });
+  }
+  if (prefs.planReminders) for (const t of readiness.next.slice(0, 2)) out.push({ id: `task-${t.id}`, tone: "action", icon: CATEGORY_ICON[t.category], page: "Preparedness Plan", title: t.title, copy: `${t.why} Worth +${scoreGain(readiness, t)} points.` });
+  const h = profile.plan.history;
+  const weekAgo = h.filter((x) => Date.parse(x.date) <= Date.now() - 7 * 86_400_000).pop();
+  if (weekAgo && readiness.score > weekAgo.score) out.push({ id: `progress-${readiness.score}`, tone: "info", icon: "chart", page: "Progress", title: "Your readiness is improving", copy: `Your score rose from ${weekAgo.score} to ${readiness.score} this week.` });
+  return out;
+}
+
+function NotificationBell({ open, onToggle, userKey }: { open: boolean; onToggle: () => void; userKey: string }) {
+  const notices = useNotices();
+  const read = useReadIds(userKey);
+  const unread = notices.filter((n) => !read.includes(n.id)).length;
+  return <button type="button" className={`icon-button notify ${open ? "is-open" : ""}`} aria-expanded={open} aria-label={`Notifications${unread ? `, ${unread} unread` : ""}`} onClick={onToggle}><Icon name="bell"/>{unread > 0 && <i className="notify-count">{unread > 9 ? "9+" : unread}</i>}</button>;
+}
+
+// Closes a header panel on Escape or a click outside it.
+function useDismiss(onClose: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const click = (e: MouseEvent) => { const t = e.target as HTMLElement; if (ref.current && !ref.current.contains(t) && !t.closest(".header-actions")) onClose(); };
+    document.addEventListener("keydown", key); document.addEventListener("mousedown", click);
+    return () => { document.removeEventListener("keydown", key); document.removeEventListener("mousedown", click); };
+  }, [onClose]);
+  return ref;
+}
+
+function NotificationPanel({ onClose, userKey }: { onClose: () => void; userKey: string }) {
+  const notices = useNotices();
+  const read = useReadIds(userKey);
+  const { go } = useReadiness();
+  const ref = useDismiss(onClose);
+  const unread = notices.filter((n) => !read.includes(n.id));
+  const markAll = () => readStore.set(userKey, [...read, ...notices.map((n) => n.id)]);
+  const open = (n: Notice) => { readStore.set(userKey, [...read, n.id]); if (n.page) go(n.page); };
+  return <div className="notification-panel" ref={ref} role="dialog" aria-label="Notifications">
+    <div className="panel-head"><div><b>Notifications</b><span>{unread.length ? `${unread.length} new` : "You're all caught up"}</span></div><div className="panel-head-actions">{unread.length > 0 && <button type="button" className="text-button" onClick={markAll}>Mark all read</button>}<button type="button" onClick={onClose} aria-label="Close notifications"><Icon name="close"/></button></div></div>
+    {notices.length === 0 ? <div className="panel-empty"><Icon name="check"/><b>Nothing needs your attention</b><span>Turn on reminders in Settings to get plan and fire-season nudges.</span></div>
+      : notices.map((n) => <button type="button" className={`notification ${read.includes(n.id) ? "is-read" : ""}`} key={n.id} onClick={() => open(n)}>
+        <span className={`notification-icon ${n.tone}`}><Icon name={n.icon}/></span>
+        <div><small>{n.tone === "critical" ? "FIRE ACTIVITY" : n.tone === "action" ? "ACTION" : "UPDATE"}</small><b>{n.title}</b><p>{n.copy}</p></div>
+        {!read.includes(n.id) && <i className="unread-dot" aria-label="Unread"/>}
+      </button>)}
+    <button type="button" className="panel-foot text-button" onClick={() => go("Settings")}>Notification settings</button>
+  </div>;
+}
+
+function HelpPanel({ onClose }: { onClose: () => void }) {
+  const { go } = useReadiness();
+  const ref = useDismiss(onClose);
+  const steps: [string, string, string][] = [
+    ["My Household", "Add your household", "People, pets, vehicles, contacts, and supplies."],
+    ["Evacuation", "Plan two ways out", "Save destinations and routes; print a route sheet."],
+    ["Preparedness Plan", "Work through your plan", "Tasks ranked by impact; many complete automatically."],
+    ["Preparedness Report", "Print your report", "A one-stop plan for your go-bag and fridge."],
+  ];
+  return <div className="notification-panel help-panel" ref={ref} role="dialog" aria-label="Help">
+    <div className="panel-head"><div><b>Help</b><span>Getting the most from ReadyCA</span></div><button type="button" onClick={onClose} aria-label="Close help"><Icon name="close"/></button></div>
+    <ol className="help-steps">{steps.map(([page, title, copy], i) => <li key={page}><button type="button" onClick={() => go(page)}><span className="help-num">{i + 1}</span><div><b>{title}</b><small>{copy}</small></div><Icon name="chevron" size={14}/></button></li>)}</ol>
+    <div className="help-links">
+      <button type="button" className="text-button" onClick={() => go("AI Readiness Advisor")}><Icon name="spark" size={14}/> Ask the Readiness Advisor</button>
+      <button type="button" className="text-button" onClick={() => go("Sources & Evidence")}><Icon name="book" size={14}/> Where our guidance comes from</button>
+      <button type="button" className="text-button" onClick={() => go("Settings")}><Icon name="settings" size={14}/> Text size and accessibility</button>
+    </div>
+    <div className="help-emergency"><Icon name="shield" size={16}/><span><b>In an emergency, call 911.</b> ReadyCA isn't an alert system. <a href="https://calalerts.org/" target="_blank" rel="noreferrer">Sign up for county alerts</a>.</span></div>
+  </div>;
+}
+
+// ---- dashboard ------------------------------------------------------------------
+
+function Dashboard({ openScore }: { openScore: () => void }) {
   const user = useCurrentUser();
-  const [name,setName]=useState(user.name===FALLBACK_NAME?"":user.name);
-  const [status,setStatus]=useState<{tone:"error"|"info";text:string}|null>(null);
-  const [saving,setSaving]=useState(false);
+  const { profile } = useHousehold();
+  const { readiness, score, go } = useReadiness();
+  const fire = useLocalFireStatus();
+  const season = useSeasonCountdown();
+  const plans = savedEvacPlans(profile.evacuation);
+  const a = analyzeHousehold(profile);
+  const now = new Date();
+  // Change over the last 30 days, from the dated score history.
+  const monthAgo = profile.plan.history.filter((h) => Date.parse(h.date) <= Date.now() - 30 * 86_400_000).pop();
+  const delta = monthAgo ? readiness.score - monthAgo.score : null;
+  const top = readiness.next.slice(0, 4);
+  const topGain = readiness.next.slice(0, 3).reduce((s, t) => s + scoreGain(readiness, t), 0);
+  const supplies = ALL_RESOURCES.filter((r) => profile.resources[r.name]?.status === "ready").length;
+
+  const fireTile = fire.state === "near" || fire.state === "watch"
+    ? { tone: "alert", title: fire.state === "near" ? `Fire ${Math.round(fire.nearest!.miles)} mi ${fire.direction}` : `${plural(fire.nearby!, "fire detection")} nearby`, copy: `Within ${fire.radius} mi of home in the last 24 hours. Check official orders.` }
+    : fire.state === "clear" ? { tone: "ok", title: `No fires within ${fire.radius} mi`, copy: fire.nearest ? `Nearest detection ${Math.round(fire.nearest.miles)} mi ${fire.direction}. Updated ${timeAgo(fire.retrievedAt!)}.` : "No satellite detections in California today." }
+    : fire.state === "error" ? { tone: "muted", title: "Fire data unavailable", copy: "Live detections couldn't be loaded. Check official sources." }
+    : fire.state === "no-location" ? { tone: "muted", title: "Set your location", copy: "See live fire detections near your home." }
+    : { tone: "muted", title: "Checking for fires…", copy: "Loading live NASA satellite detections." };
+  const seasonTile = season.state !== "ok"
+    ? { tone: "muted", title: season.state === "loading" ? "Loading fire season…" : season.state === "no-location" ? "Fire season" : "Fires can start any month", copy: season.state === "no-location" ? "Set your county to see when fires usually start." : season.state === "loading" ? "Reading your county's fire history." : "Too few recorded fires to show a season. Stay ready year-round." }
+    : season.inSeason ? { tone: "alert", title: "Fire season is under way", copy: `Most fires here start ${season.range}. About ${season.days} days remain.` }
+    : { tone: season.days <= 60 ? "alert" : "ok", title: `${season.days} days until fire season`, copy: `Be ready by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}. Most fires here start ${season.range}.` };
+  const planTile = plans.length
+    ? { tone: "ok", title: plural(plans.length, "evacuation plan") + " saved", copy: `${plans[0].primary!.miles} mi to ${plans[0].destination!.label.split(",")[0]}${plans[0].backup ? ", with a backup route" : ""}.` }
+    : { tone: "alert", title: "No evacuation plan saved", copy: "Plan two ways out before you need them." };
+
+  return <div className="dashboard dash-v2">
+    <section className="welcome">
+      <div><div className="eyebrow">{now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
+        <h1>{greetingFor(now)}, {user.firstName}.</h1>
+        <p>{readiness.next.length ? <>Your household is <b>{readiness.score}% ready</b>. {top.length >= 3 ? `Your next three tasks would add about ${topGain} points.` : `${plural(readiness.next.length, "task")} left.`}</> : "Every task in your plan is done. Review it before each fire season."}</p></div>
+      <div className="welcome-actions"><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{countyLabel(profile) || "Set your location"}</Button><Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
+    </section>
+
+    <div className="status-tiles">
+      {[["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"]].map(([icon, kicker, t, page]) => {
+        const tile = t as { tone: string; title: string; copy: string };
+        return <button type="button" key={kicker as string} className={`card status-tile tone-${tile.tone}`} onClick={() => go(page as string)}>
+          <span className="status-tile-icon"><Icon name={icon as IconName}/></span>
+          <div><small>{kicker as string}</small><b>{tile.title}</b><span>{tile.copy}</span></div><Icon name="chevron" size={14}/>
+        </button>;
+      })}
+    </div>
+
+    <div className="dash-grid">
+      <section className="card readiness-card v2">
+        <div className="card-heading"><div><span className="kicker">HOUSEHOLD READINESS</span><h2>Your readiness score</h2></div><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge></div>
+        <div className="readiness-main"><ScoreRing score={score}/><div className="readiness-copy">
+          <div className="score-large">{score}<span>/ 100</span></div>
+          <p>{readiness.doneCount} of {readiness.applicable.length} tasks done{readiness.band.next ? ` · ${readiness.band.next - readiness.score} points to ${BANDS.find((b) => b.min === readiness.band.next)!.label.toLowerCase()}` : ""}.</p>
+          {delta != null && <span className={`score-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`}><Icon name="chart" size={14}/> {delta > 0 ? `+${delta}` : delta} in the last 30 days</span>}
+        </div></div>
+        <div className="mini-categories">{readiness.categories.map((c) => <div key={c.category} title={`${c.category}: ${c.done} of ${c.total} tasks`}><span><Icon name={CATEGORY_ICON[c.category]} size={13}/>{c.category}</span><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><b>{c.pct}%</b></div>)}</div>
+        <div className="readiness-actions"><Button variant="secondary" onClick={openScore}>How is this calculated?</Button><Button variant="ghost" onClick={() => go("Progress")}>Track progress <Icon name="arrow"/></Button></div>
+      </section>
+
+      <section className="card next-card">
+        <div className="card-heading"><div><span className="kicker">YOUR NEXT STEPS</span><h2>{top.length ? "Highest-impact tasks" : "You're all set"}</h2></div>{top.length > 0 && <span className="number-chip">+{100 - readiness.score} pts available</span>}</div>
+        {top.length ? <ul className="next-list">{top.map((t) => <li key={t.id}>
+          <span className="next-icon"><Icon name={CATEGORY_ICON[t.category]}/></span>
+          <div className="next-text"><b>{t.title}</b><small>{t.category} · {t.time} · {t.auto ? "Updates automatically" : "You confirm"}</small></div>
+          <strong>+{scoreGain(readiness, t)}</strong>
+          <TaskAction task={t} compact/>
+        </li>)}</ul> : <p className="next-empty"><Icon name="check"/> Every task in your plan is complete. Review your plan before fire season and after any household change.</p>}
+        <Button variant="ghost" onClick={() => go("Preparedness Plan")}>See full plan ({readiness.next.length} to do) <Icon name="arrow"/></Button>
+      </section>
+    </div>
+
+    <div className="lower-grid">
+      <LocalOverview go={go}/>
+      <section className="card household-card">
+        <div className="card-heading"><div><span className="kicker">HOUSEHOLD SNAPSHOT</span><h2>Who and what's ready</h2></div><span className="updated">Profile {a.completeness}% complete</span></div>
+        {([
+          ["users", "People ready", `${[profile.owner, ...profile.members].filter((m) => m.planReady).length} of ${a.peopleCount}`, a.people === 100],
+          ["pet", "Pets ready", profile.pets.length ? `${profile.pets.filter((p) => petScore(p) === 100).length} of ${profile.pets.length}` : "No pets", a.pets === 100],
+          ["car", "Seats for everyone", profile.vehicles.length ? `${a.seats} for ${a.seatsNeeded}` : "No vehicle", profile.vehicles.length > 0 && a.seats >= a.seatsNeeded],
+          ["phone", "Out-of-area contact", profile.contacts.some((c) => c.kind === "Out-of-area contact") ? "Added" : "Missing", profile.contacts.some((c) => c.kind === "Out-of-area contact")],
+          ["box", "Supplies ready", `${supplies} of ${ALL_RESOURCES.length}`, supplies >= ALL_RESOURCES.length * 0.75],
+        ] as [IconName, string, string, boolean][]).map(([icon, label, value, ok]) => <button type="button" className="snapshot-row" key={label} onClick={() => go("My Household")}>
+          <span className={`snapshot-icon ${ok ? "ok" : "todo"}`}><Icon name={icon} size={16}/></span><span>{label}</span><b className={ok ? "" : "warn-text"}>{value}</b><Icon name="chevron" size={13}/>
+        </button>)}
+        <Button variant="ghost" onClick={() => go("My Household")}>Manage household <Icon name="arrow"/></Button>
+      </section>
+    </div>
+  </div>;
+}
+
+function ScoreModal({ close }: { close: () => void }) {
+  const { readiness, score } = useReadiness();
+  const [weights, setWeights] = useState(false);
+  const earned = readiness.applicable.filter((t) => t.done).reduce((s, t) => s + t.points, 0);
+  const total = readiness.applicable.reduce((s, t) => s + t.points, 0);
+  const skipped = readiness.tasks.length - readiness.applicable.length;
+  useEffect(() => { const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); }; document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key); }, [close]);
+  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div className="modal" role="dialog" aria-modal="true" aria-label="How your readiness score is calculated">
+    <div className="modal-head"><div><span className="kicker">TRANSPARENT SCORING</span><h2>How your readiness score is calculated</h2><p>Your score is the share of preparedness points you've earned: <b>{earned} of {total}</b>.</p></div><button className="icon-button" onClick={close} aria-label="Close"><Icon name="close"/></button></div>
+    <div className="score-summary"><ScoreRing score={score} compact/><div><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge><b>{readiness.doneCount} of {readiness.applicable.length} tasks done</b><p>{readiness.categories.length ? `Strongest: ${[...readiness.categories].sort((a, b) => b.pct - a.pct)[0].category.toLowerCase()}. Biggest opportunity: ${[...readiness.categories].sort((a, b) => (b.points - b.earned) - (a.points - a.earned))[0].category.toLowerCase()}.` : ""}</p></div></div>
+    <div className="rule-note"><Icon name="shield"/><div><b>Rules-based, not a black box</b><span>Each task has a fixed weight. Most update automatically from your household profile; the rest you confirm in your plan.{skipped ? ` ${plural(skipped, "task")} that don't apply to your household ${skipped === 1 ? "isn't" : "aren't"} counted.` : ""}</span></div></div>
+    <div className="score-breakdown">{readiness.categories.map((c) => <div className="score-row" key={c.category}><div><b>{c.category}</b><span>{c.earned} / {c.points} pts</span></div><div className="progress"><i style={{ width: `${c.pct}%` }}/></div></div>)}</div>
+    <button className="accordion" onClick={() => setWeights(!weights)} aria-expanded={weights}><span>How are these weights determined?</span><Icon name="chevron"/></button>
+    {weights && <div className="accordion-copy">Weights follow CAL FIRE "Ready, Set, Go!", Cal OES, FEMA, and Ready.gov guidance. Actions that most directly speed a safe evacuation (a saved plan with two routes, alerts, contacts) weigh more than helpful extras. The score is never adjusted by hand.</div>}
+    {readiness.next.length > 0 && <div className="modal-recs"><h3>The fastest ways to improve your score</h3>{readiness.next.slice(0, 3).map((t) => <div className="modal-rec" key={t.id}><div><b>{t.title}</b><span>{t.time} · {t.category} · {t.source}</span></div><strong>+{scoreGain(readiness, t)}</strong><TaskAction task={t} compact/></div>)}</div>}
+  </div></div>;
+}
+
+// ---- preparedness plan --------------------------------------------------------------
+
+function PreparednessPlan() {
+  const { readiness, score, setTaskDone } = useReadiness();
+  const [view, setView] = useState<"todo" | "done" | "all">("todo");
+  const [category, setCategory] = useState<TaskCategory | "All">("All");
+  const visible = readiness.applicable.filter((t) => (view === "all" || (view === "done") === t.done) && (category === "All" || t.category === category));
+  const groups = TASK_CATEGORIES.map((c) => ({ c, tasks: visible.filter((t) => t.category === c).sort((a, b) => Number(a.done) - Number(b.done) || b.points - a.points) })).filter((g) => g.tasks.length);
+  const upNext = readiness.next.slice(0, 3);
+  const notApplicable = readiness.tasks.filter((t) => !t.applicable);
+  return <div className="plan-page">
+    <PageTitle kicker="YOUR ACTION PLAN" title="Preparedness Plan" copy="Every task that makes your household safer in a wildfire, ranked by impact. Many check themselves off as you complete your household profile."/>
+
+    <section className="card plan-summary">
+      <ScoreRing score={score} compact/>
+      <div className="plan-summary-text">
+        <div className="plan-summary-head"><b>{readiness.score} / 100</b><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge></div>
+        <p>{readiness.doneCount} of {readiness.applicable.length} tasks done · <b>{100 - readiness.score} points</b> still available{readiness.band.next ? ` · ${readiness.band.next - readiness.score} to the next level` : ""}</p>
+        <BandMeter score={readiness.score}/>
+      </div>
+      <ul className="plan-legend"><li><span className="task-kind auto"><Icon name="spark" size={12}/></span>Updates from your profile</li><li><span className="task-kind manual"><Icon name="check" size={12}/></span>You confirm when done</li></ul>
+    </section>
+
+    {view === "todo" && category === "All" && upNext.length > 0 && <section className="up-next">
+      <h2>Up next</h2>
+      <div className="up-next-grid">{upNext.map((t) => <article className="card up-next-card" key={t.id}>
+        <div className="up-next-top"><span className="next-icon"><Icon name={CATEGORY_ICON[t.category]}/></span><span className="point-label">+{scoreGain(readiness, t)} POINTS</span></div>
+        <h3>{t.title}</h3><p>{t.why}</p>
+        <div className="meta"><span><Icon name="clock" size={14}/>{t.time}</span><span>{t.category}</span><span>{t.source}</span></div>
+        <TaskAction task={t}/>
+      </article>)}</div>
+    </section>}
+
+    <div className="plan-filters">
+      <div className="segmented" role="tablist" aria-label="Task status">{([["todo", `To do (${readiness.next.length})`], ["done", `Done (${readiness.doneCount})`], ["all", `All (${readiness.applicable.length})`]] as const).map(([v, label]) => <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{label}</button>)}</div>
+      <div className="chip-row" role="group" aria-label="Filter by category">{(["All", ...readiness.categories.map((c) => c.category)] as (TaskCategory | "All")[]).map((c) => <button key={c} className={`chip ${category === c ? "active" : ""}`} aria-pressed={category === c} onClick={() => setCategory(c)}>{c !== "All" && <Icon name={CATEGORY_ICON[c]} size={13}/>}{c}</button>)}</div>
+    </div>
+
+    {groups.length === 0 ? <div className="card plan-empty"><Icon name="check"/><b>{view === "todo" ? "Nothing left to do here" : "No completed tasks here yet"}</b><span>{view === "todo" ? "Every task in this view is done. Nice work." : "Tasks you finish will appear here with the date you finished them."}</span></div>
+      : groups.map(({ c, tasks }) => { const cat = readiness.categories.find((x) => x.category === c)!; return <section className="plan-group" key={c}>
+        <header><span className="next-icon"><Icon name={CATEGORY_ICON[c]}/></span><h2>{c}</h2><span className="plan-group-count">{cat.done} of {cat.total} done</span><div className="progress"><i style={{ width: `${cat.pct}%` }}/></div></header>
+        {tasks.map((t) => <article className={`card plan-task ${t.done ? "is-done" : ""}`} key={t.id}>
+          {t.auto ? <span className={`task-check auto ${t.done ? "checked" : ""}`} title={t.done ? "Done: detected from your household profile" : "Completes automatically from your household profile"}>{t.done ? <Icon name="check" size={15}/> : <Icon name="spark" size={13}/>}</span>
+            : <button type="button" role="checkbox" aria-checked={t.done} aria-label={`${t.done ? "Mark not done" : "Mark done"}: ${t.title}`} className={`task-check manual ${t.done ? "checked" : ""}`} onClick={() => setTaskDone(t.id, !t.done)}>{t.done && <Icon name="check" size={15}/>}</button>}
+          <div className="task-body"><h3>{t.title}</h3><p>{t.why}</p>
+            <div className="meta"><span className="task-points">+{scoreGain(readiness, t)} pts</span><span><Icon name="clock" size={13}/>{t.time}</span><span>{t.source}</span><span className={`task-kind-label ${t.auto ? "auto" : "manual"}`}>{t.auto ? "Automatic" : "You confirm"}</span>{t.done && t.doneAt && <span className="task-done-date"><Icon name="check" size={13}/>Done {formatDate(t.doneAt)}</span>}</div>
+          </div>
+          <TaskAction task={t}/>
+        </article>)}
+      </section>; })}
+    {notApplicable.length > 0 && <p className="plan-na">Not counted for your household: {notApplicable.map((t) => t.title.toLowerCase()).join("; ")}.</p>}
+  </div>;
+}
+
+// ---- progress tracker ----------------------------------------------------------------
+
+type HistoryPoint = { date: string; score: number };
+// Score over time, from the dated history in the household profile. Single series, so no
+// legend; band thresholds are drawn as faint reference lines. Hover or focus shows values.
+function ScoreHistoryChart({ points }: { points: HistoryPoint[] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const [table, setTable] = useState(false);
+  if (points.length < 2) return <div className="chart-empty"><Icon name="chart"/><b>Your history starts today</b><span>Come back after completing a few tasks to see your score climb.</span></div>;
+  const W = 640, H = 230, L = 34, R = 16, T = 14, B = 30;
+  const t0 = Date.parse(points[0].date), t1 = Math.max(Date.parse(points[points.length - 1].date), t0 + 86_400_000);
+  const x = (d: string) => L + ((Date.parse(d) - t0) / (t1 - t0)) * (W - L - R);
+  const y = (s: number) => T + (1 - s / 100) * (H - T - B);
+  // A step line: the score holds until the next recorded change.
+  const path = points.map((p, i) => i === 0 ? `M${x(p.date)},${y(p.score)}` : `H${x(p.date)}V${y(p.score)}`).join("");
+  const area = `${path}V${y(0)}H${x(points[0].date)}Z`;
+  const ticks = [points[0], points[Math.floor((points.length - 1) / 2)], points[points.length - 1]].filter((p, i, a) => a.findIndex((q) => q.date === p.date) === i);
+  return <figure className="score-chart">
+    <figcaption><button type="button" className="text-button" onClick={() => setTable(!table)} aria-pressed={table}>{table ? "Show chart" : "Show as table"}</button></figcaption>
+    {table ? <table className="history-table"><thead><tr><th scope="col">Date</th><th scope="col">Score</th></tr></thead><tbody>{[...points].reverse().map((p) => <tr key={p.date}><th scope="row">{formatDate(p.date)}</th><td>{p.score}</td></tr>)}</tbody></table>
+      : <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Readiness score from ${points[0].score} on ${formatDate(points[0].date)} to ${points[points.length - 1].score} today`} onMouseLeave={() => setHover(null)}>
+        {[0, 25, 50, 75, 100].map((v) => <g key={v} className="grid"><line x1={L} x2={W - R} y1={y(v)} y2={y(v)}/><text x={L - 6} y={y(v) + 3}>{v}</text></g>)}
+        {BANDS.slice(1).map((b) => <g key={b.min} className="band-ref"><line x1={L} x2={W - R} y1={y(b.min)} y2={y(b.min)}/><text x={W - R} y={y(b.min) - 4}>{b.label}</text></g>)}
+        <path d={area} className="area"/><path d={path} className="line"/>
+        {points.map((p, i) => <g key={p.date}>
+          <circle cx={x(p.date)} cy={y(p.score)} r={hover === i ? 6 : 4} className="dot"/>
+          <rect x={x(p.date) - 14} y={T} width={28} height={H - T - B} className="hit" tabIndex={0} aria-label={`${formatDate(p.date)}: score ${p.score}`} onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}/>
+        </g>)}
+        {ticks.map((p) => <text key={p.date} x={x(p.date)} y={H - 10} className="x-tick" textAnchor="middle">{p === points[points.length - 1] ? "Today" : formatDate(p.date)}</text>)}
+        {hover != null && (() => { const p = points[hover]; const tx = Math.min(Math.max(x(p.date), L + 50), W - R - 50); return <g className="tip" transform={`translate(${tx},${Math.max(y(p.score) - 40, T + 2)})`}><rect x={-50} y={0} width={100} height={30} rx={6}/><text x={0} y={13} textAnchor="middle">{formatDate(p.date)}</text><text x={0} y={25} textAnchor="middle" className="tip-score">Score {p.score}</text></g>; })()}
+      </svg>}
+  </figure>;
+}
+
+function Progress() {
+  const { profile } = useHousehold();
+  const { readiness, score, go } = useReadiness();
+  const season = useSeasonCountdown();
+  const [range, setRange] = useState<30 | 90 | 0>(0);
+  const today = todayISO();
+  const all: HistoryPoint[] = [...profile.plan.history.filter((h) => h.date !== today), { date: today, score: readiness.score }];
+  // For a range, start from the score in effect at the range's first day.
+  const points = range ? (() => { const from = isoDay(new Date(Date.now() - range * 86_400_000)); const before = all.filter((p) => p.date < from).pop(); return [...(before ? [{ date: from, score: before.score }] : []), ...all.filter((p) => p.date >= from)]; })() : all;
+  const monthAgo = all.filter((h) => Date.parse(h.date) <= Date.now() - 30 * 86_400_000).pop();
+  const delta = monthAgo ? readiness.score - monthAgo.score : null;
+  const activity = readiness.tasks.filter((t) => t.done && t.doneAt).sort((a, b) => b.doneAt!.localeCompare(a.doneAt!));
+  const nextBand = readiness.band.next != null ? BANDS.find((b) => b.min === readiness.band.next)! : null;
+  // Tasks to finish before fire season: the highest-impact ones, enough to reach the next band.
+  const goalTasks: TaskState[] = [];
+  for (const t of readiness.next) { if (nextBand && readiness.score + goalTasks.reduce((s, g) => s + scoreGain(readiness, g), 0) >= nextBand.min && goalTasks.length >= 2) break; goalTasks.push(t); if (goalTasks.length === 4) break; }
+  return <div className="progress-page">
+    <PageTitle kicker="READINESS OVER TIME" title="Your Preparedness Progress" copy="Your real score history, where you're strongest, and what you've finished, all from your household's plan."/>
+    <div className="metric-grid kpis">
+      <div className="card big-metric"><span>READINESS SCORE</span><b>{score}<em>/100</em></b><small>{readiness.band.label}</small></div>
+      <div className="card big-metric"><span>LAST 30 DAYS</span><b className={delta && delta > 0 ? "safe-text" : ""}>{delta == null ? "—" : delta > 0 ? `+${delta}` : delta}<em>pts</em></b><small>{delta == null ? "Not enough history yet" : monthAgo ? `From ${monthAgo.score} on ${formatDate(monthAgo.date)}` : ""}</small></div>
+      <div className="card big-metric"><span>TASKS DONE</span><b>{readiness.doneCount}<em>/ {readiness.applicable.length}</em></b><small>{readiness.next.length ? `${readiness.next.length} to go` : "All done"}</small></div>
+      <div className="card big-metric"><span>NEXT LEVEL</span><b>{nextBand ? nextBand.min - readiness.score : 0}<em>pts</em></b><small>{nextBand ? `to ${nextBand.label.toLowerCase()}` : "Top level reached"}</small></div>
+    </div>
+
+    <div className="progress-layout">
+      <section className="card chart-card">
+        <div className="card-heading"><div><span className="kicker">SCORE HISTORY</span><h2>{delta && delta > 0 ? "Your readiness is trending up" : "Your readiness over time"}</h2></div>
+          <div className="segmented small" role="tablist" aria-label="Time range">{([[30, "30 days"], [90, "90 days"], [0, "All"]] as const).map(([v, l]) => <button key={v} role="tab" aria-selected={range === v} className={range === v ? "active" : ""} onClick={() => setRange(v)}>{l}</button>)}</div></div>
+        <ScoreHistoryChart points={points}/>
+      </section>
+      <section className="card category-card">
+        <span className="kicker">BY CATEGORY</span><h2>Where you're strongest</h2>
+        {[...readiness.categories].sort((a, b) => b.pct - a.pct).map((c) => <button type="button" className="category-row" key={c.category} onClick={() => go("Preparedness Plan")}><div><span><Icon name={CATEGORY_ICON[c.category]} size={14}/>{c.category}</span><b>{c.pct}%</b></div><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><small>{c.done} of {plural(c.total, "task")}</small></button>)}
+      </section>
+    </div>
+
+    <div className="progress-layout lower">
+      <section className="card goal-card">
+        <span className="kicker">FIRE-SEASON GOAL</span>
+        {season.state === "ok" ? <>
+          <h2>{season.inSeason ? "Fire season is under way" : `${season.days} days to get ready`}</h2>
+          <p>{season.inSeason ? `Most fires in ${countyLabel(profile)} start ${season.range}. Finish these now:` : `Most fires in ${countyLabel(profile)} start ${season.range}. Finish these by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}${nextBand ? ` to reach ${nextBand.label.toLowerCase()}` : ""}:`}</p>
+        </> : <><h2>Be ready year-round</h2><p>{season.state === "no-location" ? "Set your county to see when fires usually start there." : season.state === "loading" ? "Loading your county's fire season…" : "Fires can start in any month here. Focus on these:"}</p></>}
+        {goalTasks.length ? <ul className="goal-list">{goalTasks.map((t) => <li key={t.id}><span className="next-icon"><Icon name={CATEGORY_ICON[t.category]} size={15}/></span><div><b>{t.title}</b><small>+{scoreGain(readiness, t)} pts · {t.time}</small></div><TaskAction task={t} compact/></li>)}</ul> : <p className="next-empty"><Icon name="check"/> Every task is done.</p>}
+      </section>
+      <section className="card activity-card">
+        <span className="kicker">RECENT ACTIVITY</span><h2>What you've finished</h2>
+        {activity.length ? <ol className="activity-list">{activity.slice(0, 8).map((t) => <li key={t.id}><span className={`activity-dot ${t.auto ? "auto" : ""}`}><Icon name={t.auto ? "spark" : "check"} size={12}/></span><div><b>{t.title}</b><small>{formatDate(t.doneAt!)} · {t.category} · {t.auto ? "detected from your profile" : "marked done"}</small></div><strong>+{scoreGain(readiness, t)}</strong></li>)}</ol>
+          : <p className="next-empty">Tasks you finish will show up here with the date.</p>}
+        {activity.length > 8 && <Button variant="ghost" onClick={() => go("Preparedness Plan")}>See all {activity.length} completed tasks <Icon name="arrow"/></Button>}
+      </section>
+    </div>
+  </div>;
+}
+
+// ---- settings ------------------------------------------------------------------------
+
+// Accessibility preferences apply to this device (stored locally), and take effect by
+// toggling classes on <html> (see the a11y-* rules in enhancements.css).
+type A11y = { text: "standard" | "large" | "larger"; reduceMotion: boolean; highContrast: boolean };
+const A11Y_DEFAULT: A11y = { text: "standard", reduceMotion: false, highContrast: false };
+const a11yStore = {
+  get(): A11y { try { return { ...A11Y_DEFAULT, ...JSON.parse(localStorage.getItem("readyca-a11y") ?? "{}") }; } catch { return A11Y_DEFAULT; } },
+  set(v: A11y) { try { localStorage.setItem("readyca-a11y", JSON.stringify(v)); } catch { /* storage unavailable */ } applyA11y(v); window.dispatchEvent(new Event("readyca-a11y")); },
+};
+function applyA11y(v: A11y) {
+  const c = document.documentElement.classList;
+  c.toggle("a11y-text-large", v.text === "large"); c.toggle("a11y-text-larger", v.text === "larger");
+  c.toggle("a11y-reduce-motion", v.reduceMotion); c.toggle("a11y-high-contrast", v.highContrast);
+}
+if (typeof window !== "undefined") applyA11y(a11yStore.get());
+function useA11y(): [A11y, (v: A11y) => void] {
+  const [v, setV] = useState(a11yStore.get);
+  useEffect(() => { const sync = () => setV(a11yStore.get()); window.addEventListener("readyca-a11y", sync); return () => window.removeEventListener("readyca-a11y", sync); }, []);
+  return [v, a11yStore.set.bind(a11yStore)];
+}
+
+function Toggle({ label, detail, checked, onChange, id }: { label: string; detail: string; checked: boolean; onChange: (v: boolean) => void; id: string }) {
+  return <div className="toggle-row"><div><label htmlFor={id}>{label}</label><small>{detail}</small></div><button id={id} type="button" role="switch" aria-checked={checked} className={`switch ${checked ? "on" : ""}`} onClick={() => onChange(!checked)}><span/></button></div>;
+}
+
+function SettingsSection({ icon, title, copy, children, id }: { icon: IconName; title: string; copy: string; children: ReactNode; id: string }) {
+  return <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}><header><span className="settings-icon"><Icon name={icon}/></span><div><h2 id={`${id}-title`}>{title}</h2><p>{copy}</p></div></header><div className="settings-body">{children}</div></section>;
+}
+
+function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
+  const user = useCurrentUser();
+  const [name, setName] = useState(user.name === FALLBACK_NAME ? "" : user.name);
+  const [status, setStatus] = useState<{ tone: "error" | "info"; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
   // Pick up the new value when the name changes (here or in another tab); only clear
   // the status message when a different account signs in, so "Name updated." stays visible.
-  useEffect(()=>{setName(user.name===FALLBACK_NAME?"":user.name)},[user.name]);
-  useEffect(()=>{setStatus(null)},[user.email]);
-  if(!user.signedIn)return <section className="card account-card"><div className="avatar">{user.initials}</div><div><b>You're browsing as a guest</b><small>Sign in to save your plan and personalize ReadyCA with your name.</small></div><Button onClick={onSignIn}>Sign in</Button></section>;
-  const save=async()=>{
-    const trimmed=name.trim().replace(/\s+/g," ");
-    if(!trimmed||!supabase)return;
-    setSaving(true);setStatus(null);
+  useEffect(() => { setName(user.name === FALLBACK_NAME ? "" : user.name); }, [user.name]);
+  useEffect(() => { setStatus(null); }, [user.email]);
+  if (!user.signedIn) return <SettingsSection id="account" icon="users" title="Account" copy="Sign in to save your household, plans, and progress across devices.">
+    <div className="account-guest"><div className="avatar">{user.initials}</div><div><b>You're browsing as a guest</b><small>The sample household resets when you leave. Sign in or create an account to keep your own plan.</small></div><Button onClick={onSignIn}>Sign in</Button></div>
+  </SettingsSection>;
+  const save = async () => {
+    const trimmed = name.trim().replace(/\s+/g, " ");
+    if (!trimmed || !supabase) return;
+    setSaving(true); setStatus(null);
     // Updating user metadata triggers onAuthStateChange, which refreshes the name app-wide.
-    const {error}=await supabase.auth.updateUser({data:{full_name:trimmed}});
+    const { error } = await supabase.auth.updateUser({ data: { full_name: trimmed } });
     setSaving(false);
-    setStatus(error?{tone:"error",text:error.message}:{tone:"info",text:"Name updated."});
+    setStatus(error ? { tone: "error", text: error.message } : { tone: "info", text: "Name updated." });
   };
-  return <form className="card account-card" onSubmit={e=>{e.preventDefault();save()}}><div className="avatar">{user.initials}</div><div className="account-fields"><label>Display name<input value={name} maxLength={60} required placeholder="Your name" onChange={e=>setName(e.target.value)}/></label><small>{user.email}</small>{status&&<span className={`auth-message ${status.tone}`}>{status.text}</span>}</div><button className="btn btn-primary" type="submit" disabled={saving||!name.trim()||name.trim()===user.name}><span>{saving?"Saving…":"Save"}</span></button></form>;
+  return <SettingsSection id="account" icon="users" title="Account" copy="Your name, sign-in email, and password.">
+    <form className="account-row" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <div className="avatar">{user.initials}</div>
+      <div className="account-fields"><label>Display name<input value={name} maxLength={60} required placeholder="Your name" onChange={(e) => setName(e.target.value)}/></label><small>Signed in as {user.email}</small>{status && <span className={`auth-message ${status.tone}`}>{status.text}</span>}</div>
+      <button className="btn btn-primary" type="submit" disabled={saving || !name.trim() || name.trim() === user.name}><span>{saving ? "Saving…" : "Save name"}</span></button>
+    </form>
+    <div className="settings-divider"/>
+    <div className="password-block"><h3>Change password</h3><p>Use at least 8 characters. You'll stay signed in on this device.</p><NewPasswordForm submitLabel="Update password"/></div>
+    <div className="settings-divider"/>
+    <div className="settings-inline"><div><b>Sign out</b><small>Your plan stays saved to your account.</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
+  </SettingsSection>;
 }
 
-function Settings({onSignIn,go}:{onSignIn:()=>void;go:(n:string)=>void}){
-  const { profile } = useHousehold();
-  const rows:[string,IconName,string,(()=>void)|undefined][]=[
-    ["Emergency notifications","bell","Critical and action alerts enabled",undefined],
-    ["Household members",  "users",`${plural(1+profile.members.length,"person")} · ${plural(profile.pets.length,"pet")} · ${plural(profile.vehicles.length,"vehicle")}`,()=>go("My Household")],
-    ["Data & privacy","shield","Review and manage",undefined],
-    ["Accessibility","help","Review and manage",undefined],
-  ];
-  return <div><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your account, preparedness location, alerts, privacy, and household access."/><AccountSettings onSignIn={onSignIn}/>
-    <section className="card location-card"><span className="settings-icon"><Icon name="pin"/></span><div><b>Preparedness location</b><small>{locationLong(profile)}</small><LocationForm/></div></section>
-    <section className="card settings-card">{rows.map(([label,icon,detail,onClick])=><button key={label} onClick={onClick}><span className="settings-icon"><Icon name={icon}/></span><div><b>{label}</b><small>{detail}</small></div><Icon name="chevron"/></button>)}</section></div>;
-}
+function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
+  const user = useCurrentUser();
+  const { profile, update, saveState } = useHousehold();
+  const { readiness, go } = useReadiness();
+  const [a11y, setA11y] = useA11y();
+  const [notice, setNotice] = useState<string | null>(null);
+  const prefs = profile.preferences;
+  const setPref = (change: Partial<typeof prefs>) => update((p) => ({ ...p, preferences: { ...p.preferences, ...change } }));
+  const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice((n) => (n === text ? null : n)), 4000); };
 
-function NotificationPanel({onClose}:{onClose:()=>void}) {
-  return <div className="notification-panel"><div className="panel-head"><div><b>Notifications</b><span>3 new updates</span></div><button onClick={onClose}><Icon name="close"/></button></div>{[
-    ["flame","Wildfire Alert","Elevated fire activity detected near your selected location.","Critical"],
-    ["help","Preparedness Reminder","Your emergency communication plan is incomplete.","Action"],
-    ["check","Progress Update","You increased your readiness score from 64 to 72.","Information"],
-  ].map(([icon,title,copy,type])=><div className="notification" key={title}><span className={`notification-icon ${type.toLowerCase()}`}><Icon name={icon as IconName}/></span><div><small>{type.toUpperCase()}</small><b>{title}</b><p>{copy}</p><time>12 minutes ago</time></div></div>)}</div>;
+  // Data export: everything ReadyCA stores about the household, as a JSON file.
+  const download = () => {
+    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((t) => t.done).map((t) => ({ id: t.id, title: t.title, doneAt: t.doneAt })) }, household: profile };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `readyca-household-${todayISO()}.json` });
+    document.body.appendChild(a); a.click(); a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    flash("Your data was downloaded.");
+  };
+  const resetPlan = () => {
+    if (!window.confirm("Reset your Preparedness Plan? Tasks you checked off and your score history will be cleared. Your household details stay.")) return;
+    update((p) => ({ ...p, plan: { done: {}, history: [] } }));
+    flash("Plan progress was reset.");
+  };
+  const deleteHousehold = () => {
+    if (!window.confirm(`Delete all household data${user.signedIn ? " saved to your account" : ""}? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone.`)) return;
+    update(() => emptyProfile());
+    flash(user.signedIn ? "Household data deleted from your account." : "Sample household cleared.");
+  };
+
+  return <div className="settings-page"><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your account, location, notifications, accessibility, and your data."/>
+    {notice && <div className="settings-toast" role="status"><Icon name="check" size={15}/>{notice}</div>}
+    <nav className="settings-jump" aria-label="Settings sections">{[["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["privacy", "Data & privacy"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{label}</a>)}</nav>
+
+    <AccountSettings onSignIn={onSignIn} onSignOut={onSignOut}/>
+
+    <SettingsSection id="location" icon="pin" title="Preparedness location" copy={`${locationLong(profile)}. Your county sets local fire risk and fire-season timing.`}>
+      <LocationForm/>
+      <div className="settings-inline"><div><b>Household</b><small>{plural(1 + profile.members.length, "person")} · {plural(profile.pets.length, "pet")} · {plural(profile.vehicles.length, "vehicle")}</small></div><Button variant="secondary" onClick={() => go("My Household")}>Manage household</Button></div>
+    </SettingsSection>
+
+    <SettingsSection id="notifications" icon="bell" title="Emergency notifications" copy="What appears in the bell menu while you use ReadyCA.">
+      <Toggle id="pref-fires" label="Fire detections near home" detail="Alert when NASA satellites detect a fire within your chosen distance." checked={prefs.fireAlerts} onChange={(v) => setPref({ fireAlerts: v })}/>
+      {prefs.fireAlerts && <div className="radius-row"><label htmlFor="pref-radius">Alert distance</label><select id="pref-radius" value={prefs.fireRadiusMiles} onChange={(e) => setPref({ fireRadiusMiles: Number(e.target.value) })}>{[10, 25, 50, 100].map((m) => <option key={m} value={m}>Within {m} miles</option>)}</select></div>}
+      <Toggle id="pref-plan" label="Plan reminders" detail="Nudges for your highest-impact unfinished tasks." checked={prefs.planReminders} onChange={(v) => setPref({ planReminders: v })}/>
+      <Toggle id="pref-season" label="Fire-season reminders" detail="A heads-up two months before your county's fire season." checked={prefs.seasonReminders} onChange={(v) => setPref({ seasonReminders: v })}/>
+      <p className="settings-note"><Icon name="shield" size={14}/> ReadyCA doesn't send texts or emergency alerts. For evacuation orders, <a href="https://calalerts.org/" target="_blank" rel="noreferrer">sign up for your county's official alerts</a>.</p>
+    </SettingsSection>
+
+    <SettingsSection id="accessibility" icon="help" title="Accessibility" copy="Saved on this device.">
+      <div className="toggle-row"><div><span className="setting-label" id="text-size-label">Text size</span><small>Makes text and controls larger throughout the app.</small></div>
+        <div className="segmented small" role="radiogroup" aria-labelledby="text-size-label">{([["standard", "Standard"], ["large", "Large"], ["larger", "Extra large"]] as const).map(([v, l]) => <button key={v} role="radio" aria-checked={a11y.text === v} className={a11y.text === v ? "active" : ""} onClick={() => setA11y({ ...a11y, text: v })}>{l}</button>)}</div></div>
+      <Toggle id="a11y-motion" label="Reduce motion" detail="Turns off animations and smooth scrolling." checked={a11y.reduceMotion} onChange={(v) => setA11y({ ...a11y, reduceMotion: v })}/>
+      <Toggle id="a11y-contrast" label="Higher contrast" detail="Darker text and stronger borders." checked={a11y.highContrast} onChange={(v) => setA11y({ ...a11y, highContrast: v })}/>
+    </SettingsSection>
+
+    <SettingsSection id="privacy" icon="shield" title="Data & privacy" copy="What ReadyCA stores and how to take it with you or remove it.">
+      <ul className="privacy-list">
+        <li><b>Your household plan</b> (people, pets, vehicles, contacts, supplies, evacuation plans, and progress) {user.signedIn ? "is saved to your account. Database rules let only you read or change it." : "stays in this browser tab while you explore the sample household."}</li>
+        <li><b>Addresses you search</b> are sent to OpenStreetMap's address and routing services to find places and routes.</li>
+        <li><b>Fire detections</b> come from NASA FIRMS; your location isn't sent there.</li>
+        <li><b>Accessibility and notification read status</b> are stored only on this device.</li>
+      </ul>
+      <div className="privacy-actions">
+        <div className="settings-inline"><div><b>Download my data</b><small>A JSON file of everything ReadyCA has about your household.</small></div><Button variant="secondary" icon="download" onClick={download}>Download</Button></div>
+        <div className="settings-inline"><div><b>Reset plan progress</b><small>Clears checked-off tasks and score history. Household details stay.</small></div><Button variant="secondary" onClick={resetPlan}>Reset progress</Button></div>
+        <div className="settings-inline danger"><div><b>Delete household data</b><small>Removes your household plan{user.signedIn ? " from your account" : ""}. Your sign-in stays active.</small></div><Button variant="danger" onClick={deleteHousehold}>Delete data</Button></div>
+      </div>
+      {saveState === "error" && <p className="settings-note error">Changes couldn't be saved to your account right now.</p>}
+    </SettingsSection>
+  </div>;
 }
 
 function PageTitle({kicker,title,copy}:{kicker:string;title:string;copy:string}){return <section className="page-title"><span className="kicker">{kicker}</span><h1>{title}</h1><p>{copy}</p></section>}

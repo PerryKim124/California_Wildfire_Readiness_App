@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import { supabase } from "./supabase";
+import type { RouteStep } from "./geo";
 
 // Everything ReadyCA knows about one account's household. Stored as a single JSON
 // document per user in the household_profiles table (supabase/household.sql).
@@ -15,10 +16,30 @@ export type ResourceStatus = "ready" | "attention" | "missing";
 export type ResourceState = { status: ResourceStatus; quantity: string; location: string; updatedAt: string | null };
 /** A place picked on the evacuation map. */
 export type MapPlace = { label: string; lat: number; lng: number };
-/** A planned route, saved so the dashboard can show it without re-routing. `line` is simplified [lat, lng] points. */
-export type SavedRoute = { miles: number; minutes: number; roads: string[]; line: [number, number][] };
-/** The evacuation map: where the household starts, where it goes, and the routes saved with the plan. */
-export type EvacuationMap = { home: MapPlace | null; destination: MapPlace | null; primary: SavedRoute | null; backup: SavedRoute | null };
+/**
+ * A planned route, stored with the plan so it can be shown, printed, and checked against
+ * fires without contacting the routing service again. `line` is simplified [lat, lng] points.
+ */
+export type SavedRoute = { miles: number; minutes: number; roads: string[]; line: [number, number][]; steps: RouteStep[]; via: [number, number] | null };
+/** One evacuation destination with its routes. Households keep a few, in different directions. */
+export type EvacPlan = {
+  id: string;
+  name: string;
+  destination: MapPlace | null;
+  primary: SavedRoute | null;
+  backup: SavedRoute | null;
+  /** Share of the backup route on the same roads as the primary, 0–1. */
+  backupOverlap: number | null;
+  /** When the routes were saved (ISO 8601); null while unsaved. */
+  savedAt: string | null;
+};
+/** Preparedness Plan record: when each task was done (ISO date) and the daily score history. */
+export type PlanRecord = { done: Record<string, string>; history: { date: string; score: number }[] };
+/** Notification preferences (Settings → Emergency notifications). */
+export type Preferences = { fireAlerts: boolean; fireRadiusMiles: number; planReminders: boolean; seasonReminders: boolean };
+export const DEFAULT_PREFERENCES: Preferences = { fireAlerts: true, fireRadiusMiles: 50, planReminders: true, seasonReminders: true };
+/** The evacuation planner: one starting point and up to MAX_EVAC_PLANS destinations. */
+export type EvacuationMap = { home: MapPlace | null; plans: EvacPlan[]; activePlanId: string | null };
 
 export type HouseholdProfile = {
   version: 1;
@@ -33,6 +54,8 @@ export type HouseholdProfile = {
   resources: Record<string, ResourceState>;
   evacuationPlanSaved: boolean;
   evacuation: EvacuationMap;
+  plan: PlanRecord;
+  preferences: Preferences;
 };
 
 export const OWNER_ID = "owner";
@@ -96,7 +119,9 @@ export function emptyProfile(): HouseholdProfile {
     members: [], roles: {}, pets: [], vehicles: [], contacts: [], meetingPoint: "",
     resources: Object.fromEntries(ALL_RESOURCES.map((r) => [r.name, missing()])),
     evacuationPlanSaved: false,
-    evacuation: { home: null, destination: null, primary: null, backup: null },
+    evacuation: { home: null, plans: [], activePlanId: null },
+    plan: { done: {}, history: [] },
+    preferences: { ...DEFAULT_PREFERENCES },
   };
 }
 
@@ -127,8 +152,22 @@ export function demoProfile(): HouseholdProfile {
       { id: "c3", name: "The Garcias", kind: "Neighbor", detail: "Mutual support" },
     ],
     meetingPoint: "Poway Library parking lot",
-    // Demo trip: central Poway to the Del Mar Fairgrounds, a regular San Diego County evacuation site.
-    evacuation: { home: { label: "Poway, San Diego County, California", lat: 32.9628, lng: -117.0359 }, destination: { label: "Del Mar Fairgrounds, Del Mar, San Diego County", lat: 32.9758, lng: -117.2617 }, primary: null, backup: null },
+    // Demo plans from central Poway: west to the Del Mar Fairgrounds (a regular San Diego County
+    // evacuation site) and north to Escondido, so there's an option whichever way a fire comes from.
+    evacuation: {
+      home: { label: "Poway, San Diego County, California", lat: 32.9628, lng: -117.0359 },
+      plans: [
+        { ...newEvacPlan("West: Del Mar Fairgrounds"), id: "demo-west", destination: { label: "Del Mar Fairgrounds, Del Mar, San Diego County", lat: 32.9758, lng: -117.2617 } },
+        { ...newEvacPlan("North: Escondido"), id: "demo-north", destination: { label: "Escondido City Hall, Escondido, San Diego County", lat: 33.1217, lng: -117.0814 } },
+      ],
+      activePlanId: "demo-west",
+    },
+    // Sample progress so the Progress tracker has history to show: a few manual tasks done over
+    // the past months and the scores along the way (today's score is computed live).
+    plan: {
+      done: { "comm-alerts": daysAgo(118), "evac-zone": daysAgo(71), "def-roof": daysAgo(34) },
+      history: [{ date: daysAgo(130), score: 12 }, { date: daysAgo(118), score: 18 }, { date: daysAgo(92), score: 23 }, { date: daysAgo(71), score: 28 }, { date: daysAgo(34), score: 31 }],
+    },
     resources: {
       ...p.resources,
       "Fire extinguisher": ready("1", "Garage cabinet"), "Smoke alarms": ready("4", "Throughout home"), "Carbon monoxide detector": ready("2", "Hallways"),
@@ -139,6 +178,63 @@ export function demoProfile(): HouseholdProfile {
       "Identification copies": ready("4", "Waterproof document pouch"), "Insurance documents": ready("1 set", "Document pouch + cloud"), "Property documents": ready("1 set", "Encrypted cloud folder"),
     },
   };
+}
+
+/** Local date (YYYY-MM-DD) n days before today, for sample data. */
+function daysAgo(n: number) {
+  const d = new Date(Date.now() - n * 86_400_000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// ---- evacuation plans --------------------------------------------------------
+
+export const MAX_EVAC_PLANS = 3;
+
+export function newEvacPlan(name: string): EvacPlan {
+  return { id: newId(), name, destination: null, primary: null, backup: null, backupOverlap: null, savedAt: null };
+}
+
+/** The plan selected in the planner, or the first one. */
+export function activeEvacPlan(e: EvacuationMap): EvacPlan | null {
+  return e.plans.find((p) => p.id === e.activePlanId) ?? e.plans[0] ?? null;
+}
+
+/** Saved plans, the selected one first: what the dashboard and report show. */
+export function savedEvacPlans(e: EvacuationMap): EvacPlan[] {
+  const saved = e.plans.filter((p) => p.savedAt && p.primary && p.destination);
+  return saved.sort((a, b) => Number(b.id === e.activePlanId) - Number(a.id === e.activePlanId));
+}
+
+const isPlace = (v: unknown): v is MapPlace => !!v && typeof v === "object" && Number.isFinite((v as MapPlace).lat) && Number.isFinite((v as MapPlace).lng) && typeof (v as MapPlace).label === "string";
+
+function normalizeRoute(v: unknown): SavedRoute | null {
+  if (!v || typeof v !== "object" || !Array.isArray((v as SavedRoute).line)) return null;
+  const r = v as Partial<SavedRoute>;
+  return { miles: Number(r.miles) || 0, minutes: Number(r.minutes) || 0, roads: Array.isArray(r.roads) ? r.roads : [], line: r.line!, steps: Array.isArray(r.steps) ? r.steps : [], via: Array.isArray(r.via) ? r.via : null };
+}
+
+// Profiles saved before multiple plans existed had a single destination and its routes at
+// the top level; they become "Plan A" so nobody loses a plan they made.
+function normalizeEvacuation(raw: unknown, legacySaved: boolean): EvacuationMap {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const home = isPlace(r.home) ? r.home : null;
+  let plans: EvacPlan[] = Array.isArray(r.plans)
+    ? r.plans.filter((p): p is Record<string, unknown> => !!p && typeof p === "object").slice(0, MAX_EVAC_PLANS).map((p, i) => ({
+        id: typeof p.id === "string" ? p.id : `plan-${i + 1}`,
+        name: typeof p.name === "string" && p.name.trim() ? p.name : `Plan ${String.fromCharCode(65 + i)}`,
+        destination: isPlace(p.destination) ? p.destination : null,
+        primary: normalizeRoute(p.primary),
+        backup: normalizeRoute(p.backup),
+        backupOverlap: typeof p.backupOverlap === "number" ? p.backupOverlap : null,
+        savedAt: typeof p.savedAt === "string" ? p.savedAt : null,
+      }))
+    : [];
+  if (!plans.length && isPlace(r.destination)) {
+    const primary = normalizeRoute(r.primary);
+    plans = [{ ...newEvacPlan("Plan A"), id: "plan-a", destination: r.destination, primary, backup: normalizeRoute(r.backup), savedAt: legacySaved && primary ? new Date().toISOString() : null }];
+  }
+  const activePlanId = typeof r.activePlanId === "string" && plans.some((p) => p.id === r.activePlanId) ? r.activePlanId : plans[0]?.id ?? null;
+  return { home, plans, activePlanId };
 }
 
 /** Fill in anything missing from an older or partial saved profile so the UI can rely on every field. */
@@ -158,7 +254,12 @@ export function normalizeProfile(raw: unknown): HouseholdProfile {
     meetingPoint: typeof r.meetingPoint === "string" ? r.meetingPoint : "",
     resources: { ...base.resources, ...(r.resources ?? {}) },
     evacuationPlanSaved: Boolean(r.evacuationPlanSaved),
-    evacuation: { ...base.evacuation, ...(r.evacuation && typeof r.evacuation === "object" ? r.evacuation : {}) },
+    evacuation: normalizeEvacuation(r.evacuation, Boolean(r.evacuationPlanSaved)),
+    plan: {
+      done: r.plan?.done && typeof r.plan.done === "object" ? Object.fromEntries(Object.entries(r.plan.done).filter(([, v]) => typeof v === "string")) : {},
+      history: Array.isArray(r.plan?.history) ? r.plan.history.filter((h) => h && typeof h.date === "string" && Number.isFinite(h.score)) : [],
+    },
+    preferences: { ...DEFAULT_PREFERENCES, ...(r.preferences && typeof r.preferences === "object" ? r.preferences : {}) },
   };
 }
 
