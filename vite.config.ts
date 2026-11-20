@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import siteConfiguration from './.figma/make/site.json'
 import { FirmsError, fetchCaliforniaFires } from './supabase/functions/_shared/firms.ts'
+import { TranslateError, parseTranslateRequest, translateTexts } from './supabase/functions/_shared/translate.ts'
 
 
 // Vite config — https://vitejs.dev/config/
@@ -12,7 +13,9 @@ export default defineConfig(({ mode }) => {
   // .figma/make/deploy-preview passes `--mode development` for cached-preview builds.
   const emitSourcemaps = mode === 'development'
   // Server-only secret: read here and never exposed through `define` or a VITE_ prefix.
-  const firmsMapKey = loadEnv(mode, process.cwd(), '').FIRMS_MAP_KEY
+  const serverEnv = loadEnv(mode, process.cwd(), '')
+  const firmsMapKey = serverEnv.FIRMS_MAP_KEY
+  const translateKey = serverEnv.GOOGLE_TRANSLATE_API_KEY
 
   return {
     base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
@@ -25,6 +28,7 @@ react(),
       tailwindcss(),
       figmaSiteConfiguration(siteConfiguration),
       firmsApi(firmsMapKey),
+      translateApi(translateKey),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
@@ -81,6 +85,57 @@ function firmsApi(mapKey: string | undefined): Plugin {
 
   return {
     name: 'firms-api',
+    configureServer(server) {
+      server.middlewares.use(handler)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler)
+    },
+  }
+}
+
+/**
+ * Serves machine translation at /api/translate (POST { q, target, source? }) from the dev
+ * and preview servers, so the Google Cloud Translation key stays server-side.
+ */
+function translateApi(apiKey: string | undefined): Plugin {
+  const handler: Connect.NextHandleFunction = (req, res, next) => {
+    const pathname = req.url?.split('?')[0] ?? ''
+    if (!pathname.endsWith('/api/translate')) return next()
+
+    const send = (status: number, body: unknown) => {
+      res.statusCode = status
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(JSON.stringify(body))
+    }
+    if (req.method !== 'POST') return send(405, { error: 'Method not allowed.' })
+
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk: string) => {
+      raw += chunk
+      if (raw.length > 200_000) req.destroy()
+    })
+    req.on('end', () => {
+      let body: unknown = null
+      try { body = JSON.parse(raw) } catch { /* reported as a bad request below */ }
+      Promise.resolve()
+        .then(() => translateTexts(apiKey, parseTranslateRequest(body)))
+        .then(
+          (data) => send(200, data),
+          (error) => {
+            const status = error instanceof TranslateError ? error.status : 500
+            const message = error instanceof TranslateError ? error.message : 'Unexpected error while translating.'
+            if (status !== 503) console.error(`[translate] ${message}`)
+            send(status, { error: message })
+          },
+        )
+    })
+  }
+
+  return {
+    name: 'translate-api',
     configureServer(server) {
       server.middlewares.use(handler)
     },

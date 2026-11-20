@@ -622,6 +622,13 @@ button.notification.is-read{opacity:.7}
 .plan-summary-head .badge{position:static}
 .plan-summary-text p{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
 .plan-summary-text p b{color:var(--ink)}
+.level-chip{font-size:10.5px;font-weight:700;color:var(--muted);background:#f1f2ef;border-radius:99px;padding:3px 9px;white-space:nowrap}
+.plan-summary-text p.plan-summary-meaning{font-size:13px;color:var(--ink);line-height:1.45}
+.plan-summary-facts{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px;font-size:12.5px;color:var(--muted)}
+.plan-summary-facts li{display:flex;gap:7px;align-items:baseline;line-height:1.45}
+.plan-summary-facts li>svg{flex:none;color:var(--green);transform:translateY(2px)}
+.plan-summary-facts b{color:var(--ink)}
+.level-tag{display:inline-flex;align-items:center;gap:5px;margin-top:10px;font-size:10.5px;font-weight:700;color:var(--green);background:var(--green-2);border-radius:99px;padding:3px 9px}
 .plan-legend{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;font-size:11.5px;color:var(--muted)}
 .plan-legend li{display:flex;align-items:center;gap:7px}
 .task-kind{width:20px;height:20px;border-radius:6px;display:grid;place-items:center}
@@ -798,3 +805,283 @@ button.category-row{margin-top:2px!important;padding:6px!important}
 .privacy-list{list-style:disc}
 .band-short{display:none}
 @media(max-width:760px){.band-full{display:none}.band-short{display:inline}}
+
+/* ---- Readiness Advisor: replies built by lib/advisorEngine.ts ------------------------------
+   Quoted fire.ca.gov content sits in a bordered quote box, followed by the attribution line.
+   Tailwind's preflight strips list/heading styles, so they are restored here. */
+.advisor-reply{max-width:88%}
+.advisor-reply .quoted{margin:9px 0 0;padding:9px 12px;border-left:3px solid var(--green);background:#fff;border-radius:0 9px 9px 0}
+.advisor-reply .quoted p{white-space:pre-line}
+.advisor-reply .quoted p+p,.advisor-reply .quoted ul+p,.advisor-reply .quoted ol+p,.advisor-reply .quoted dl+p{margin-top:7px}
+.advisor-reply h4{font-size:11px;font-weight:700;color:var(--green);margin:11px 0 3px}
+.advisor-reply h4:first-child{margin-top:0}
+.advisor-reply ol{list-style:decimal;margin:6px 0;padding-left:20px}
+.advisor-reply ol li::marker{color:var(--green);font-weight:600}
+.advisor-reply .facts{display:grid;grid-template-columns:minmax(110px,auto) 1fr;margin:4px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.advisor-reply .facts>div{display:contents}
+.advisor-reply .facts dt,.advisor-reply .facts dd{margin:0;padding:5px 9px;border-top:1px solid var(--line)}
+.advisor-reply .facts>div:first-child dt,.advisor-reply .facts>div:first-child dd{border-top:0}
+.advisor-reply .facts dt{color:var(--muted);background:#f6f7f4;font-weight:600}
+.advisor-reply .facts dd{overflow-wrap:anywhere}
+.advisor-reply .show-more{display:block;margin-top:8px;font-size:11px}
+.advisor-reply .personal{display:flex;gap:7px;margin-top:9px;padding:8px 10px;border-radius:8px;background:var(--orange-2);color:#7a3418}
+.advisor-reply .personal svg{flex:none;margin-top:2px}
+.advisor-reply .citation{flex-wrap:wrap;font-size:9px;line-height:1.5}
+.advisor-reply .citation svg{flex:none}
+.advisor-reply .citation a{color:var(--green);text-decoration:underline;text-underline-offset:2px}
+.advisor-reply .follow-ups button:disabled{opacity:.55;cursor:default}
+.advisor-reply.urgent{background:#fdecea;border:1px solid #f2b8ad}
+.advisor-reply.urgent>p:first-child{font-weight:700;color:#8c1d0a}
+@media(max-width:760px){.advisor-reply{max-width:100%}.advisor-reply .facts{grid-template-columns:1fr}.advisor-reply .facts dd{border-top:0;padding-top:0}}
+
+/* ---- Preparedness products (lib/products.ts, Home Depot scrape) --------------------------
+   Product cards appear in Advisor replies, Preparedness Plan tasks and Household resources. */
+.advisor-products{margin-top:9px;display:grid;gap:10px}
+.product-group h4{font-size:11px;font-weight:700;color:var(--green);margin:0 0 5px}
+.product-caution{display:flex;gap:6px;align-items:flex-start;margin:0 0 6px!important;padding:6px 8px;border-radius:7px;background:#fff7e6;color:#6b4708;font-size:10px;line-height:1.45}
+.product-caution svg{flex:none;margin-top:1px}
+.product-list{display:grid;gap:6px}
+.product-card{display:flex;align-items:center;gap:10px;padding:7px 9px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink);text-decoration:none;transition:border-color .15s,box-shadow .15s}
+.product-card:hover,.product-card:focus-visible{border-color:#9fbdaf;box-shadow:0 1px 4px #0000000f}
+.product-card>svg{flex:none;color:var(--muted)}
+.product-card img,.product-img-placeholder{flex:none;width:46px;height:46px;border-radius:6px;object-fit:contain;background:#f6f7f4}
+.product-img-placeholder{display:grid;place-items:center;color:var(--muted)}
+.product-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.product-info b{font-size:10.5px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.product-info small{font-size:9px;color:var(--muted)}
+.product-meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:9.5px}
+.product-price{font-weight:700;color:var(--ink)}
+.product-price s{font-weight:400;color:var(--muted);margin-left:3px}
+.product-stock.in{color:var(--green)}
+.product-stock.out{color:var(--muted)}
+.product-source{font-size:8.5px!important;line-height:1.5;color:var(--muted);margin-top:8px!important}
+.shop-panel{margin-top:8px}
+.shop-toggle{display:inline-flex;align-items:center;gap:5px;font-size:11px}
+.shop-body{margin-top:8px;display:grid;gap:10px;padding:10px;border:1px dashed var(--line);border-radius:10px;background:#fbfbf9}
+.shop-empty{font-size:10.5px;color:var(--muted);margin:6px 0 0}
+.gap-card .shop-panel{margin-top:10px}
+@media(max-width:760px){.product-card img,.product-img-placeholder{width:38px;height:38px}}
+
+/* ---- language picker ---- */
+.lang-select{position:relative;display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 6px 0 9px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#626a64;cursor:pointer}
+.lang-select:hover{background:#f7f8f5}
+.lang-select:focus-within{outline:2px solid var(--green);outline-offset:1px}
+.lang-select select{border:0;background:transparent;font:inherit;font-size:11px;font-weight:700;color:var(--ink);cursor:pointer;padding:0 2px;outline:none}
+.landing-header .lang-select{margin-right:6px;vertical-align:middle}
+.lang-segmented button{white-space:nowrap}
+/* On phones the header is tight: show just the globe, with the native picker laid over it. */
+@media(max-width:760px){
+  .header-actions .lang-select{width:36px;padding:0;justify-content:center}
+  .header-actions .lang-select select{position:absolute;inset:0;width:100%;opacity:0}
+}
+/* Chinese text falls back to a CJK system font rather than the browser default. */
+:root:lang(zh-Hans){font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC","Noto Sans CJK SC",sans-serif}
+
+/* ==== Preparedness Plan: To do / Plan tabs ==== */
+.plan-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:6px;margin:0 0 22px;background:#fff;border:1px solid var(--line);border-radius:14px;max-width:620px}
+.plan-tabs button{display:flex;align-items:center;gap:12px;text-align:left;border:0;border-radius:10px;background:transparent;padding:10px 14px;cursor:pointer;color:var(--ink);font:inherit;transition:background .15s}
+.plan-tabs button:hover{background:#f5f6f3}
+.plan-tabs button.active{background:#213d30;color:#fff}
+.plan-tabs button b{display:block;font-size:14px;line-height:1.3}
+.plan-tabs button small{display:block;font-size:11.5px;line-height:1.35;color:var(--muted);margin-top:1px}
+.plan-tabs button.active small{color:#c5d6cd}
+.plan-tab-icon{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:var(--green-2);color:var(--green);flex:none}
+.plan-tabs button.active .plan-tab-icon{background:#ffffff1c;color:#fff}
+
+.section-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:30px 0 14px;flex-wrap:wrap}
+.section-bar h2{font-size:18px;letter-spacing:-.3px;margin:0 0 4px;line-height:1.3}
+.section-bar p{margin:0;font-size:13px;color:var(--muted);line-height:1.5}
+.inline-switch{display:inline-flex;align-items:center;gap:9px;font-size:12.5px;font-weight:600;color:#4b534d;cursor:pointer;user-select:none}
+.inline-switch input{position:absolute;opacity:0;width:1px;height:1px}
+.inline-switch>span{width:34px;height:20px;border-radius:99px;background:#d5dad4;position:relative;transition:background .15s;flex:none}
+.inline-switch>span:after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.inline-switch input:checked+span{background:var(--green)}
+.inline-switch input:checked+span:after{transform:translateX(14px)}
+.inline-switch input:focus-visible+span{outline:2px solid var(--green);outline-offset:2px}
+
+/* Improvement paths */
+.path-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.path-card{padding:0;overflow:hidden;transition:box-shadow .15s,border-color .15s}
+.path-card.recommended{border-color:#9cc3ad;box-shadow:0 0 0 3px #e9f4ee}
+.path-head{width:100%;display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;align-items:center;gap:14px;padding:16px 18px;border:0;background:transparent;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.path-head:hover{background:#fafbf8}
+.path-head>svg{color:#8a918b;transition:transform .2s}
+.path-card.open .path-head>svg{transform:rotate(90deg)}
+.path-rank{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:800;background:#f0f2ee;color:#5b635d}
+.path-card.recommended .path-rank{background:var(--orange);color:#fff}
+.path-icon{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;background:var(--green-2);color:var(--green);flex:none}
+.path-card.status-done .path-icon{background:#eef1ec;color:#7d867f}
+.path-title b{display:block;font-size:15.5px;line-height:1.3;letter-spacing:-.2px}
+.path-title small{display:block;font-size:12.5px;line-height:1.45;color:var(--muted);margin-top:2px}
+.path-progress{display:flex;align-items:center;gap:14px}
+.path-meter{display:grid;gap:5px;width:130px}
+.path-meter .progress{margin:0}
+.path-meter small{font-size:11px;color:var(--muted);line-height:1.2}
+.path-chip{font-size:10.5px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;border-radius:99px;padding:4px 9px;white-space:nowrap;background:#f1f2ef;color:#5f665f}
+.path-chip.start{background:var(--orange-2);color:#b53819}
+.path-chip.in-progress{background:var(--blue-2);color:var(--blue)}
+.path-chip.done{background:var(--green-2);color:var(--green)}
+.path-why{padding:0 18px 14px 96px;display:grid;gap:6px}
+.path-why p{margin:0;display:flex;gap:8px;align-items:baseline;font-size:13px;line-height:1.55;color:#3f4741}
+.path-why p svg{flex:none;color:var(--orange);transform:translateY(2px)}
+.path-next{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 18px 16px 96px;padding:10px 12px;background:#f7f8f5;border-radius:10px}
+.path-next>span{font-size:10.5px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+.path-next>b{font-size:13px;line-height:1.4;flex:1;min-width:160px}
+.path-next>em{font-style:normal;font-size:12px;font-weight:800;color:var(--green)}
+.path-tasks{border-top:1px solid #edf0eb;background:#fbfcfa;padding:6px 18px 10px}
+.path-tasks .plan-task{border:0;border-bottom:1px solid #edf0eb;border-radius:0;margin:0;background:transparent;padding:16px 0;box-shadow:none}
+.path-tasks .plan-task:last-of-type{border-bottom:0}
+.path-tasks .plan-task h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.path-tasks .level-tag{margin:0}
+.path-empty{display:flex;align-items:center;gap:8px;margin:14px 0;font-size:13px;color:var(--green);font-weight:600}
+.path-done-toggle{color:var(--green);font-size:12px;padding:6px 0 4px}
+@media(max-width:760px){
+  .plan-tabs{max-width:none}
+  .plan-tabs button{padding:10px}
+  .plan-tabs button small{display:none}
+  .path-head{grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding:14px}
+  .path-rank{display:none}
+  .path-progress{grid-column:1/-1;grid-row:2;justify-content:space-between}
+  .path-head>svg{grid-row:1;grid-column:3}
+  .path-meter{width:auto;flex:1}
+  .path-why{padding:0 14px 12px}
+  .path-next{margin:0 14px 14px}
+  .path-tasks{padding:4px 14px 8px}
+}
+
+/* Plan tab (embedded report) */
+.report-intro{margin:0 0 14px}
+.report-intro h2{font-size:18px;letter-spacing:-.3px;margin:0 0 4px}
+.report-intro p{margin:0;font-size:13px;color:var(--muted)}
+.report-page.embedded .report-toolbar{margin-top:0}
+
+/* ==== Settings: sources & evidence ==== */
+.source-count{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--green);font-weight:600;margin:12px 0 0}
+.source-list{list-style:none;margin:14px 0 0;padding:0;display:grid;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.source-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center;padding:14px 16px;border-bottom:1px solid #edf0eb;background:#fff}
+.source-row:last-child{border-bottom:0}
+.source-mark{width:42px;height:42px;border-radius:10px;border:1px solid var(--line);display:grid;place-items:center;font-size:10.5px;font-weight:900;letter-spacing:.3px;color:#355a47;background:#f7faf8}
+.source-mark.data{color:var(--blue);background:var(--blue-2);border-color:#cfe0ec}
+.source-text .source-topic{display:block;font-size:10.5px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--blue)}
+.source-text b{display:block;font-size:14px;line-height:1.35;margin-top:2px}
+.source-text small{display:block;font-size:12px;color:var(--muted);margin-top:1px}
+.source-text p{margin:5px 0 0;font-size:12.5px;line-height:1.5;color:#454d47}
+.source-row .btn{height:34px}
+@media(max-width:760px){.source-row{grid-template-columns:auto minmax(0,1fr)}.source-row .btn{grid-column:2;justify-self:start}}
+
+/* ==== Game: options, streaks, stats ==== */
+.game-options{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.game-options>span{font-size:12.5px;font-weight:700}
+.game-options>small{font-size:12px;color:var(--muted);flex-basis:100%;line-height:1.45}
+.daily-streak{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:#7a4a12;background:#fbf1df;border-radius:99px;padding:5px 11px}
+.daily-streak svg{color:var(--orange)}
+.daily-result{display:grid;justify-items:center;gap:6px;margin:6px 0 12px}
+.game-stats{display:flex;gap:10px;flex-wrap:wrap;margin:-6px 0 16px}
+.game-stats span{font-size:12.5px;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:99px;padding:6px 12px}
+.game-stats b{color:var(--ink)}
+.game-result-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:6px}
+.game-page .game-modes{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:620px){.game-page .game-modes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ==== Advisor: recommended path ==== */
+.advisor-path-head{display:flex;gap:12px;align-items:flex-start;margin-bottom:12px}
+.advisor-path-head h3{margin:6px 0 0;font-size:15px}
+.advisor-path .progress{margin:0}
+.advisor-path-meta{display:block;font-size:11.5px;color:var(--muted);margin-top:6px}
+.advisor-path-tasks{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}
+.advisor-path-tasks li{display:grid;gap:8px;padding-top:10px;border-top:1px solid #edf0eb}
+.advisor-path-tasks b{display:block;font-size:13px;line-height:1.4}
+.advisor-path-tasks small{display:block;font-size:11.5px;color:var(--muted);margin-top:2px}
+.advisor-path-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.advisor-other-paths{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:2px}
+.advisor-other-paths li{display:grid;grid-template-columns:auto 1fr auto;gap:9px;align-items:center;padding:8px 4px;font-size:12.5px;color:#4b534d;border-bottom:1px solid #e8ebe6}
+.advisor-other-paths li svg{color:var(--green)}
+.advisor-other-paths b{font-size:12px}
+
+/* ==== Interface polish: type scale, line height, vertical rhythm ====
+   The original styles used 8 to 10px text with tight leading in many places. These rules set
+   a readable floor and a consistent spacing rhythm without changing layouts. */
+body{line-height:1.5;-webkit-font-smoothing:antialiased}
+h1,h2,h3{line-height:1.25}
+p{line-height:1.55}
+.page-title{margin-bottom:28px}
+.page-title .kicker{display:block;margin-bottom:6px}
+.page-title h1{margin:0 0 8px;line-height:1.15}
+.page-title p{font-size:14.5px;line-height:1.6;max-width:680px}
+.kicker,.eyebrow{font-size:10.5px;letter-spacing:1.2px;line-height:1.4}
+.card-heading h2{margin:6px 0 2px;font-size:18px}
+.card-heading p{font-size:13px;line-height:1.5}
+.meta{font-size:11.5px;gap:14px;line-height:1.4;row-gap:6px;flex-wrap:wrap}
+.source{font-size:11.5px}
+.badge{font-size:10px;padding:5px 10px}
+.btn{font-size:12.5px;height:40px}
+.text-button{font-size:12px}
+.info-row{font-size:12.5px;padding:11px 0}
+.map-stats span,.map-stats b{font-size:12px}
+.map-stats small{font-size:11px}
+.big-metric span,.big-metric small{font-size:10.5px}
+.big-metric b{margin:6px 0}
+.plan-task h3{font-size:14.5px;line-height:1.4;margin:0 0 4px}
+.plan-task p{font-size:13px;line-height:1.55;margin:0}
+.plan-summary{gap:26px;padding:22px 24px;margin-bottom:8px}
+.plan-summary-text p.plan-summary-meaning{margin:6px 0 2px;font-size:13.5px}
+.plan-summary-facts{gap:6px;font-size:13px}
+.readiness-copy p{font-size:13.5px;line-height:1.6}
+.next-text b{font-size:13.5px;line-height:1.4}
+.next-text small{font-size:11.5px;line-height:1.45}
+.notification b{font-size:12.5px;line-height:1.4}
+.notification p,.notification small,.notification time{font-size:11.5px;line-height:1.5}
+.help-steps small{line-height:1.45}
+.advisor-card p{font-size:12.5px;line-height:1.55}
+.advisor-card div>span{font-size:10.5px;letter-spacing:.6px;text-transform:uppercase}
+.impact span,.impact b{font-size:11px}
+.message{font-size:13px;line-height:1.6}
+.suggestions button{font-size:11.5px;padding:8px 12px}
+.suggestions>span{font-size:11px}
+.chat-input{font-size:13px}
+.game-card>h2{line-height:1.4}
+.answers button{font-size:12.5px;line-height:1.45}
+.explanation b,.explanation h3{font-size:13px}
+.explanation p{font-size:12.5px;line-height:1.6}
+.game-actions{font-size:12px}
+.settings-section header h2{line-height:1.3}
+.settings-section header p{line-height:1.5}
+.toggle-row small,.settings-inline small{line-height:1.5}
+.report-note,.report-list span{line-height:1.55}
+.sidebar nav button{font-size:13.5px}
+.sidebar-foot b{font-size:12px}
+.sidebar-foot span{font-size:11px;line-height:1.5}
+.location small{font-size:9.5px;letter-spacing:1px}
+.location b{font-size:13px}
+.status-tile b{line-height:1.35}
+.status-tile span{line-height:1.5}
+.dash-grid,.lower-grid,.progress-layout{gap:20px}
+.welcome{margin-bottom:24px}
+.welcome h1{margin:6px 0 8px}
+/* The sidebar menu never needs to scroll sideways (the active marker sits past its edge). */
+.sidebar nav{overflow-x:hidden;margin-right:-15px;padding-right:15px}
+
+/* ==== Settings: language grid (six languages) ==== */
+.lang-row{display:grid;gap:12px;padding:4px 0 10px}
+.lang-row .setting-label{display:block;font-size:13px;font-weight:700}
+.lang-row small{display:block;font-size:12px;color:var(--muted);line-height:1.5;margin-top:2px}
+.lang-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.lang-grid button{position:relative;display:grid;gap:2px;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 12px;cursor:pointer;font:inherit;color:var(--ink)}
+.lang-grid button:hover{border-color:#a9bfb2}
+.lang-grid button.active{border-color:var(--green);background:var(--green-2);box-shadow:0 0 0 1px var(--green)}
+.lang-grid b{font-size:14px;line-height:1.3}
+.lang-grid small{font-size:11.5px;color:var(--muted);line-height:1.3}
+.lang-grid button>svg{position:absolute;right:10px;top:10px;color:var(--green)}
+@media(max-width:620px){.lang-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Korean falls back to a Hangul system font. */
+:root:lang(ko){font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif}
+
+/* ---- Automatic translation ---- */
+/* Footer on a machine-translated Advisor answer, with a toggle to read the English original. */
+.mt-note{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--muted)}
+.mt-note .text-button{font-size:11.5px;padding:0}
+
+/* Right-to-left languages (Arabic, Persian): mirror text alignment and corner icons. */
+[dir="rtl"] .sidebar nav button,[dir="rtl"] .lang-grid button{text-align:right}
+[dir="rtl"] .lang-grid button>svg{right:auto;left:10px}
+[dir="rtl"] .message.user-message{text-align:right}

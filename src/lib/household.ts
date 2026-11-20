@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import type { RouteStep } from "./geo";
+import { demoAccessPlan, emptyAccessPlan, normalizeAccess, type AccessPlan } from "./accessibility";
 
 // Everything ReadyCA knows about one account's household. Stored as a single JSON
 // document per user in the household_profiles table (supabase/household.sql).
@@ -56,6 +57,8 @@ export type HouseholdProfile = {
   evacuation: EvacuationMap;
   plan: PlanRecord;
   preferences: Preferences;
+  /** Accessibility page: ability-based evacuation, alert channels, medical equipment, medications. */
+  access: AccessPlan;
 };
 
 export const OWNER_ID = "owner";
@@ -122,6 +125,7 @@ export function emptyProfile(): HouseholdProfile {
     evacuation: { home: null, plans: [], activePlanId: null },
     plan: { done: {}, history: [] },
     preferences: { ...DEFAULT_PREFERENCES },
+    access: emptyAccessPlan(),
   };
 }
 
@@ -152,6 +156,7 @@ export function demoProfile(): HouseholdProfile {
       { id: "c3", name: "The Garcias", kind: "Neighbor", detail: "Mutual support" },
     ],
     meetingPoint: "Poway Library parking lot",
+    access: demoAccessPlan(),
     // Demo plans from central Poway: west to the Del Mar Fairgrounds (a regular San Diego County
     // evacuation site) and north to Escondido, so there's an option whichever way a fire comes from.
     evacuation: {
@@ -260,6 +265,7 @@ export function normalizeProfile(raw: unknown): HouseholdProfile {
       history: Array.isArray(r.plan?.history) ? r.plan.history.filter((h) => h && typeof h.date === "string" && Number.isFinite(h.score)) : [],
     },
     preferences: { ...DEFAULT_PREFERENCES, ...(r.preferences && typeof r.preferences === "object" ? r.preferences : {}) },
+    access: normalizeAccess(r.access),
   };
 }
 

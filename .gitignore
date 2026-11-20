@@ -20,3 +20,26 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# API keys and secrets (.env* above already covers .env.local)
+*.pem
+*.key
+supabase/.temp/
+
+# Agentic / RAG experiments (local Ollama agent, not part of the app)
+src/introtoagents.py
+
+# Data-pipeline scripts and raw scrapes (not shipped; scrapingweb.py holds a Firecrawl key)
+src/scrapingweb.py
+src/preprocessingscrapedweb.py
+src/preprocess_corpus.py
+src/preprocess_products.py
+src/output.md
+src/output.md.bak
+src/cleaned_output_low_priority.md
+src/data/store_7128_all_products.jsonl
+
+# Python caches and scratch files
+__pycache__/
+*.pyc
+/ab.ts

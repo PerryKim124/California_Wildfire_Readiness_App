@@ -19,7 +19,16 @@ function checked(body: unknown): FiresResponse {
   return body as FiresResponse;
 }
 
+/** The Edge Function exists in config but isn't deployed (HTTP 404 NOT_FOUND). */
 class NotDeployed extends Error {}
+/**
+ * The Supabase project couldn't be reached at all: DNS failure, offline, CORS or
+ * a timeout. This happens when the project in .env.local has been deleted or
+ * paused (its *.supabase.co hostname stops resolving). Before this was handled,
+ * the map simply showed "Fire data unavailable" even though the dev/preview
+ * server could serve live data itself.
+ */
+class Unreachable extends Error {}
 
 async function fromEdgeFunction(signal?: AbortSignal): Promise<FiresResponse> {
   const { data, error } = await supabase!.functions.invoke(EDGE_FUNCTION, { method: "GET", signal, timeout: 30_000 });
@@ -31,7 +40,8 @@ async function fromEdgeFunction(signal?: AbortSignal): Promise<FiresResponse> {
     if (response.status === 404 && body?.code === "NOT_FOUND") throw new NotDeployed("The firms-california Edge Function isn't deployed.");
     throw new Error(body?.error ?? body?.message ?? `Fire data request failed (HTTP ${response.status}).`);
   }
-  throw new Error("Couldn't reach the fire data service. Check your connection and try again.");
+  // FunctionsFetchError / FunctionsRelayError: the request never got a response from the function.
+  throw new Unreachable("Couldn't reach the fire data service. Check your connection and try again.");
 }
 
 async function fromLocalRoute(signal?: AbortSignal): Promise<FiresResponse> {
@@ -47,15 +57,32 @@ async function fromLocalRoute(signal?: AbortSignal): Promise<FiresResponse> {
   return checked(body);
 }
 
+/**
+ * Load the current California detections.
+ *
+ * Order of sources:
+ *   1. the firms-california Supabase Edge Function (production path), then
+ *   2. the /api/firms/california route that `vite` (dev) and `vite preview`
+ *      serve with the server-side FIRMS_MAP_KEY (see vite.config.ts).
+ *
+ * The local route is used when Supabase isn't configured, when the function
+ * isn't deployed, or when the Supabase project can't be reached at all. On a
+ * static production host there is no local route; in that case the original,
+ * more meaningful Edge Function error is reported.
+ */
 export async function fetchCaliforniaFires(signal?: AbortSignal): Promise<FiresResult> {
   if (!supabase) return { ...(await fromLocalRoute(signal)), via: "local dev server" };
   try {
     return { ...(await fromEdgeFunction(signal)), via: "Supabase Edge Function" };
   } catch (e) {
-    if (!(e instanceof NotDeployed)) throw e;
-    // Development only: keep working before the function is deployed.
-    if (import.meta.env.DEV) return { ...(await fromLocalRoute(signal)), via: "local dev server" };
-    throw new Error("Fire data isn't available yet: the firms-california Edge Function hasn't been deployed.");
+    if (signal?.aborted || !(e instanceof NotDeployed || e instanceof Unreachable)) throw e;
+    try {
+      return { ...(await fromLocalRoute(signal)), via: "local dev server" };
+    } catch (localError) {
+      if (signal?.aborted) throw localError;
+      if (e instanceof NotDeployed) throw new Error("Fire data isn't available yet: the firms-california Edge Function hasn't been deployed.");
+      throw e;
+    }
   }
 }
 

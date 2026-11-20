@@ -1,0 +1,171 @@
+/* Accessibility page: ability-based evacuation, multi-sensory alerts, medical equipment, medications. */
+
+.access-page{display:flex;flex-direction:column;gap:16px}
+.access-page .page-title{margin-bottom:6px}
+.access-overview,.access-evac,.access-alerts,.access-equipment,.access-meds{display:flex;flex-direction:column;gap:16px}
+
+/* Tabs */
+.access-tabs{display:flex;gap:6px;overflow-x:auto;padding:2px;margin-top:8px;scrollbar-width:thin}
+.access-tabs button{display:flex;align-items:center;gap:8px;flex:none;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:10px 13px;font-size:13px;font-weight:650;cursor:pointer;min-height:44px}
+.access-tabs button:hover{border-color:#b9c2bb}
+.access-tabs button.active{background:#213d30;border-color:#213d30;color:#fff}
+.access-tabs button:focus-visible{outline:3px solid var(--orange);outline-offset:2px}
+.access-tab-score{font-size:11px;padding:2px 7px;border-radius:99px;background:#f0f2ee}
+.access-tab-score.green{color:var(--green)}.access-tab-score.blue{color:var(--blue)}.access-tab-score.orange{color:var(--orange)}
+.access-tabs button.active .access-tab-score{background:#ffffff22;color:#fff}
+
+/* Cards */
+.access-card{padding:22px}
+.access-card>.card-heading{padding:0 0 14px!important;border-bottom:0!important;flex-wrap:wrap}
+.access-card>.card-heading h3,.access-card>.card-heading h2{margin:2px 0 4px;font-size:18px}
+.access-card>.card-heading p{margin:0;color:var(--muted);font-size:13px;line-height:1.5;max-width:640px}
+.access-head-actions{display:flex;gap:8px;flex-wrap:wrap}
+.access-edit{border:1px dashed var(--line);border-radius:12px;padding:6px 14px 14px;margin-bottom:12px}
+.access-save .save-status{margin:0}
+.access-page .person-actions{flex-wrap:wrap}
+.access-page .person-actions button{font-size:12px;padding:8px 10px;min-height:36px;cursor:pointer;flex:1 1 auto}
+.access-page .all-ready b{font-size:13px}.access-page .all-ready span{font-size:12px}
+.access-page .settings-note.error{color:var(--orange)}
+
+/* Overview */
+.access-hero{display:flex;gap:22px;align-items:center;padding:22px}
+.access-hero h2{margin:4px 0 6px;font-size:20px}
+.access-hero p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.55}
+.access-area-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.access-area{display:flex;align-items:center;gap:12px;padding:16px;text-align:left;cursor:pointer;font:inherit;color:inherit}
+.access-area:hover{border-color:#b9c2bb}
+.access-area:focus-visible{outline:3px solid var(--orange);outline-offset:2px}
+.access-area>div{flex:1;min-width:0}
+.access-area b{display:block;font-size:14px}
+.access-area small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.access-area .progress{margin-top:9px}
+.access-area>strong{font-size:20px}
+.access-area>strong.green{color:var(--green)}.access-area>strong.blue{color:var(--blue)}.access-area>strong.orange{color:var(--orange)}
+.access-area-icon{width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;background:var(--green-2);color:var(--green)}
+.access-gaps{padding:22px}
+.access-gap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.access-gap-list button{width:100%;display:flex;align-items:center;gap:12px;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:11px 13px;cursor:pointer;font:inherit;color:inherit}
+.access-gap-list button:hover{background:#fafbf9}
+.access-gap-list button>div{flex:1;min-width:0}
+.access-gap-list b{display:block;font-size:13.5px}
+.access-gap-list span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.45}
+.access-gap-list .badge{flex:none;width:96px;justify-content:center}
+
+/* Ability-based evacuation */
+.access-people{display:flex;gap:8px;overflow-x:auto;padding:2px}
+.access-people button{display:flex;align-items:center;gap:10px;flex:none;text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:9px 14px 9px 9px;cursor:pointer;font:inherit;color:inherit;min-height:52px}
+.access-people button.active{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green);background:var(--green-2)}
+.access-people b{display:block;font-size:13px}
+.access-people small{display:block;font-size:11.5px;color:var(--muted)}
+.access-avatar{width:34px;height:34px;border-radius:50%;background:#213d30;color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;flex:none}
+.access-split{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;align-items:start}
+.access-suggest{display:flex;align-items:center;flex-wrap:wrap;gap:6px;background:var(--blue-2);color:var(--blue);border-radius:10px;padding:9px 11px;font-size:12.5px;margin-bottom:12px}
+.access-suggest button{border:1px solid currentColor;background:#fff;color:var(--blue);border-radius:99px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer}
+.need-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:7px}
+.need-chip{display:flex;align-items:center;gap:9px;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 11px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer;min-height:44px}
+.need-chip:hover{border-color:#b9c2bb}
+.need-chip.on{border-color:var(--green);background:var(--green-2);font-weight:650}
+.need-check{width:20px;height:20px;flex:none;border:1.5px solid #aab3ac;border-radius:5px;display:grid;place-items:center;background:#fff;color:#fff}
+.need-chip.on .need-check{background:var(--green);border-color:var(--green)}
+.access-form{margin-top:16px}
+.access-form .acc-check{flex-direction:row;align-items:center;gap:9px;font-weight:600;min-height:40px}
+.access-form .acc-check input{width:18px;height:18px;flex:none;accent-color:var(--green)}
+.leave-at{border:1px solid var(--line);border-radius:10px;padding:8px 12px 10px;margin:0}
+.leave-at legend{font-size:12px;font-weight:600;padding:0 4px}
+.leave-at label{flex-direction:row!important;align-items:center;gap:9px!important;font-weight:400!important;padding:5px 0}
+.leave-at input{width:18px!important;height:18px;flex:none;accent-color:var(--green)}
+.lead-bar{display:flex;height:30px;border-radius:8px;overflow:hidden;background:#eef1ec;margin-bottom:14px}
+.lead-bar i{display:flex;align-items:center;justify-content:center;background:#39775a;color:#fff;font-style:normal;font-size:11px;font-weight:700;min-width:24px;border-right:2px solid #fff;overflow:hidden;white-space:nowrap}
+.lead-bar i.extra{background:var(--orange)}
+.access-steps{margin:0 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5}
+.access-order{list-style:none;counter-reset:ord;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.access-order li{counter-increment:ord;display:grid;grid-template-columns:30px minmax(110px,1fr) 2fr 1.3fr auto;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px}
+.access-order li::before{content:counter(ord);width:26px;height:26px;border-radius:50%;background:var(--orange-2);color:var(--orange);display:grid;place-items:center;font-weight:800;font-size:12px}
+.access-order span{color:var(--muted)}
+.access-order strong{color:var(--orange)}
+
+/* Alerts */
+.access-toggles .toggle-row>div{flex:1;min-width:220px}
+.access-toggles .toggle-row small{display:block;color:var(--muted);font-size:12px;margin-top:2px;line-height:1.45}
+.alert-matrix{display:flex;flex-direction:column;gap:8px}
+.alert-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.alert-row>b{min-width:120px;font-size:13.5px}
+.alert-row>div{display:flex;gap:6px;flex-wrap:wrap}
+.alert-chip{display:inline-flex;align-items:center;gap:5px;background:var(--blue-2);color:var(--blue);border-radius:99px;padding:5px 10px;font-size:12px;font-weight:650}
+.access-checklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.access-checklist li{display:flex;align-items:flex-start;gap:12px;padding:11px 0;border-bottom:1px solid #edf0eb}
+.access-checklist li:last-child{border-bottom:0}
+.access-checklist label{flex:1;display:flex;gap:11px;align-items:flex-start;cursor:pointer}
+.access-checklist input{width:20px;height:20px;margin-top:1px;flex:none;accent-color:var(--green)}
+.access-checklist b{display:block;font-size:13.5px}
+.access-checklist small{display:block;color:var(--muted);font-size:12.5px;line-height:1.45;margin-top:2px}
+.access-checklist em{display:inline-block;font-style:normal;font-size:11px;font-weight:700;color:var(--blue);margin-top:5px}
+.access-checklist .text-button{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12.5px}
+
+/* Equipment & medications */
+.device-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+.device-card{border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:9px}
+.device-card.editing{grid-column:1/-1}
+.device-head{display:flex;gap:10px;align-items:flex-start}
+.device-head>div:nth-child(2){flex:1;min-width:0}
+.device-head b{display:block;font-size:14px}
+.device-head small{display:block;color:var(--muted);font-size:12px}
+.device-badges{display:flex;flex-direction:column;gap:4px;align-items:flex-end}
+.runtime-label{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;color:var(--muted);margin-bottom:5px}
+.runtime-label b{color:var(--ink);font-size:13px}
+.runtime-label small{color:var(--muted);font-weight:400}
+.runtime .progress,.med-supply .progress{height:8px;margin:0}
+.runtime>small{display:block;font-size:12px;color:var(--muted);margin-top:5px}
+.access-page .progress i.warn{background:var(--orange)}
+.device-pack{display:flex;gap:7px;margin:0;font-size:12.5px;color:var(--muted);line-height:1.45}
+.device-pack svg{flex:none;margin-top:2px}
+.med-list{display:flex;flex-direction:column;gap:8px}
+.med-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:16px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:13px 14px}
+.med-row.short{border-left:4px solid var(--orange)}
+.med-row.editing{display:block}
+.med-row .person-actions{margin:0}
+.med-main b{display:block;font-size:14px}
+.med-main small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.med-badges{display:flex;gap:5px;margin-top:6px}
+.med-warn{display:block;color:var(--orange);font-size:12px;margin-top:5px}
+
+/* Multi-sensory alert overlay */
+.sensory-alert{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:16px;background:#7d1606}
+.sensory-alert.flash{animation:sensory-flash 1s steps(1,end) infinite}
+@keyframes sensory-flash{0%{background:#b91c05}50%{background:#fff}}
+.a11y-reduce-motion .sensory-alert.flash{animation:none;background:#b91c05}
+@media (prefers-reduced-motion:reduce){.sensory-alert.flash{animation:none;background:#b91c05}}
+.sensory-box{background:#fff;color:#111;border:6px solid #111;border-radius:18px;max-width:560px;width:100%;padding:28px 26px;text-align:center;box-shadow:0 20px 60px #0007}
+.sensory-icon{display:inline-grid;place-items:center;width:76px;height:76px;border-radius:50%;background:#b91c05;color:#fff;margin-bottom:10px}
+.sensory-kind{display:block;font-size:13px;font-weight:800;letter-spacing:1.5px;color:#b91c05}
+.sensory-box h2{font-size:30px;line-height:1.15;margin:8px 0 10px}
+.sensory-box p{font-size:19px;line-height:1.5;margin:0 0 20px}
+.sensory-actions{display:flex;flex-direction:column;gap:10px}
+.sensory-ack{font:inherit;font-size:22px;font-weight:800;padding:16px;border-radius:12px;border:0;background:#111;color:#fff;cursor:pointer;min-height:60px}
+.sensory-ack:focus-visible,.sensory-secondary:focus-visible{outline:4px solid #f59e0b;outline-offset:3px}
+.sensory-secondary{font:inherit;font-size:16px;font-weight:700;padding:12px;border-radius:12px;border:2px solid #111;background:#fff;color:#111;cursor:pointer}
+.sensory-foot{display:block;margin-top:14px;font-size:14px;color:#333}
+
+/* Printable medication card */
+.med-print h1{font-size:20px;margin:0 0 4px}
+.med-print>p{font-size:11px;color:#444;margin:0 0 12px}
+.med-print section{border:1.5px solid #222;border-radius:8px;padding:10px 12px;margin-bottom:10px;break-inside:avoid}
+.med-print h2{font-size:16px;margin:0 0 6px}
+.med-print section p{font-size:12px;margin:3px 0}
+.med-print table{width:100%;border-collapse:collapse;font-size:11px;margin:6px 0}
+.med-print th,.med-print td{border:1px solid #888;padding:4px 6px;text-align:left;vertical-align:top}
+.med-print th{background:#eee}
+
+@media (max-width:900px){
+  .access-split{grid-template-columns:1fr}
+  .access-order li{grid-template-columns:30px 1fr auto}
+  .access-order li span{grid-column:2/-1}
+  .med-row{grid-template-columns:1fr}
+}
+@media (max-width:560px){
+  .access-hero{flex-direction:column;text-align:center}
+  .access-card,.access-gaps{padding:16px}
+  .need-grid{grid-template-columns:1fr}
+  .access-gap-list .badge{display:none}
+  .sensory-box h2{font-size:24px}.sensory-box p{font-size:17px}
+}

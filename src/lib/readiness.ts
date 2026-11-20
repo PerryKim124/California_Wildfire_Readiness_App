@@ -82,9 +82,25 @@ export type TaskState = PlanTask & { applicable: boolean; done: boolean; doneAt:
 
 export type CategoryProgress = { category: TaskCategory; done: number; total: number; points: number; earned: number; pct: number };
 
+export type Band = {
+  label: string;
+  tone: "green" | "blue" | "orange" | "gray";
+  /** Plain-language meaning of this level for the household. */
+  meaning: string;
+  /** 1-based level number, out of BANDS.length. */
+  level: number;
+  /** Score where the next level starts, or null at the top level. */
+  next: number | null;
+};
+
+/** The fewest tasks (highest impact first) that lift the household to the next level. */
+export type NextLevel = { label: string; min: number; tasks: TaskState[]; minutes: number };
+
 export type Readiness = {
   score: number;
-  band: { label: string; tone: "green" | "blue" | "orange" | "gray"; next: number | null };
+  band: Band;
+  /** What it takes to reach the next level; null at the top level. */
+  nextLevel: NextLevel | null;
   tasks: TaskState[];
   applicable: TaskState[];
   doneCount: number;
@@ -99,16 +115,24 @@ export type Readiness = {
 
 /** Score bands, lowest bound first. */
 export const BANDS = [
-  { min: 0, label: "Getting started", tone: "gray" as const },
-  { min: 40, label: "Building", tone: "orange" as const },
-  { min: 65, label: "Good preparedness", tone: "blue" as const },
-  { min: 85, label: "Strong preparedness", tone: "green" as const },
+  { min: 0, label: "Getting started", tone: "gray" as const, meaning: "The basics aren't in place yet. A few quick tasks make a big difference." },
+  { min: 40, label: "Building", tone: "orange" as const, meaning: "Some basics are in place, but key gaps could slow your household down in an evacuation." },
+  { min: 65, label: "Good preparedness", tone: "blue" as const, meaning: "Your household could leave quickly and safely. A few steps remain." },
+  { min: 85, label: "Strong preparedness", tone: "green" as const, meaning: "Your household is well prepared. Review your plan before each fire season." },
 ];
 
-export function bandFor(score: number) {
+export function bandFor(score: number): Band {
   let i = 0;
   while (i + 1 < BANDS.length && score >= BANDS[i + 1].min) i++;
-  return { label: BANDS[i].label, tone: BANDS[i].tone, next: BANDS[i + 1]?.min ?? null };
+  const b = BANDS[i];
+  return { label: b.label, tone: b.tone, meaning: b.meaning, level: i + 1, next: BANDS[i + 1]?.min ?? null };
+}
+
+/** Minutes from a task's effort string ("15 min", "1 hr", "3 hr"). */
+export function taskMinutes(time: string) {
+  const n = parseFloat(time);
+  if (!Number.isFinite(n)) return 0;
+  return /hr|hour/i.test(time) ? n * 60 : n;
 }
 
 export function computeReadiness(p: HouseholdProfile): Readiness {
@@ -127,8 +151,21 @@ export function computeReadiness(p: HouseholdProfile): Readiness {
     return { category, done: list.filter((t) => t.done).length, total: list.length, points: pts, earned: got, pct: pts ? Math.round((got / pts) * 100) : 100 };
   }).filter((c) => c.total > 0);
   const next = applicable.filter((t) => !t.done).sort((a, b) => b.points - a.points);
+  const band = bandFor(score);
+  // Highest-weight tasks first is the fewest tasks that cross the next threshold.
+  let nextLevel: NextLevel | null = null;
+  if (band.next != null && total) {
+    const target = BANDS[band.level];
+    const picked: TaskState[] = [];
+    let pts = earned;
+    for (const t of next) {
+      if (Math.round((pts / total) * 100) >= target.min) break;
+      picked.push(t); pts += t.points;
+    }
+    nextLevel = { label: target.label, min: target.min, tasks: picked, minutes: picked.reduce((s, t) => s + taskMinutes(t.time), 0) };
+  }
   return {
-    score, band: bandFor(score), tasks, applicable,
+    score, band, nextLevel, tasks, applicable,
     doneCount: applicable.filter((t) => t.done).length,
     next, categories,
     pointsAvailable: total - earned,

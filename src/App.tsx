@@ -7,26 +7,35 @@ import {
   MAX_EVAC_PLANS, activeEvacPlan, analyzeHousehold, countyLabel, demoProfile, emptyProfile, initials, loadHousehold, locationLong, locationShort, memberLabel, newEvacPlan, newId, newPet, petScore, plural, saveHousehold, savedEvacPlans, useHousehold,
   type Contact, type ContactKind, type EvacPlan, type EvacuationMap as EvacuationState, type HouseholdProfile, type MapPlace, type Member, type MemberType, type Pet, type ResourceStatus, type SaveState, type SavedRoute, type Vehicle,
 } from "./lib/household";
-import { ADVISOR_QUESTIONS, QUESTION_BY_ID, matchQuestion, type AdvisorAnswer, type AdvisorQuestion } from "./lib/advisor";
-import { ALERTS, EVACUATION_STEPS, MYTHS, SCENARIOS, bagItems, shuffle } from "./lib/games";
+import { ADVISOR_QUESTIONS, type AdvisorContext } from "./lib/advisor";
+import { MENU_SUGGESTIONS, actionKey, newConversation, respondToAction, respondToText, type Action, type ConversationState, type Reply, type Suggestion } from "./lib/advisorEngine";
+import { loadKnowledge, type Block, type KnowledgeBase } from "./lib/calfireKnowledge";
+import { formatPrice, loadProducts, needsForResource, needsForTask, productsFor, sourceNote, stockLabel, type Need, type Product, type ProductCatalog } from "./lib/products";
+import { ALERTS, EVACUATION_STEPS, MYTHS, SCENARIOS, bagItems, dailyChallenge, drawScenarios, shuffle, type Scenario } from "./lib/games";
 import logo from "./assets/CAReady128x.png";
 import Auth, { NewPasswordForm, ResetPassword } from "./Auth";
 import FireMap from "./FireMap";
 import FireHistoryPanel from "./FireHistory";
 import { MONTHS, MONTHS_LONG, inSeason, loadFireHistory, summarize, type FireSeason, type HistorySummary } from "./lib/fireHistory";
-import { BANDS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain, syncPlanRecord, todayISO, type Readiness, type TaskCategory, type TaskState } from "./lib/readiness";
+import { improvementPaths, phrase } from "./lib/paths";
+import { SOURCES, SOURCE_ORGS, type SourceOrg } from "./lib/sources";
+import { BANDS, PLAN_TASKS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain, syncPlanRecord, todayISO, type Readiness, type TaskCategory, type TaskState } from "./lib/readiness";
 import EvacuationMap, { type PickTarget } from "./EvacuationMap";
 import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
 import { getCaliforniaFires, type FireDetection } from "./lib/firms";
 import { describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
+import { LANGUAGES, activeLocale, useI18n, useTranslatedChildren, type Lang } from "./lib/i18n";
+import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isStale, needInfo, personAccess, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type DeviceKind, type MedicalDevice, type Medication, type PersonAccess, type TransportMode } from "./lib/accessibility";
 import "./enhancements.css";
+import "./accessibility.css";
 
 type IconName =
   | "grid" | "home" | "flame" | "route" | "check" | "game" | "spark"
   | "chart" | "book" | "file" | "settings" | "bell" | "help" | "pin"
   | "chevron" | "arrow" | "shield" | "clock" | "menu" | "close"
-  | "users" | "car" | "pet" | "phone" | "box" | "external" | "download";
+  | "users" | "car" | "pet" | "phone" | "box" | "external" | "download" | "globe"
+  | "access" | "plug" | "pill";
 
 const iconPaths: Record<IconName, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
@@ -56,7 +65,27 @@ const iconPaths: Record<IconName, ReactNode> = {
   box: <><path d="m3 7 9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7M12 11v10"/></>,
   external: <><path d="M14 3h7v7M21 3l-9 9"/><path d="M18 13v7H4V6h7"/></>,
   download: <><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 21h14"/></>,
+  access: <><circle cx="12" cy="4.5" r="1.8"/><path d="M5 8.5 12 10l7-1.5M12 10v4.5M12 14.5 8.5 21M12 14.5l3.5 6.5"/></>,
+  plug: <><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v5"/></>,
+  pill: <><rect x="2.5" y="8.5" width="19" height="7" rx="3.5" transform="rotate(-40 12 12)"/><path d="m9.2 8.7 5.6 6.6"/></>,
+  globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></>,
 };
+
+// Interface language picker. Each option is written in its own language so people can find theirs.
+function LanguageSelect({ variant = "compact" }: { variant?: "compact" | "full" }) {
+  const { lang, setLang, t } = useI18n();
+  if (variant === "full") return <div className="lang-grid" role="radiogroup" aria-label={t("Language")}>
+    {LANGUAGES.map((l) => <button key={l.code} type="button" role="radio" aria-checked={lang === l.code} className={lang === l.code ? "active" : ""} onClick={() => setLang(l.code)}>
+      <b lang={l.htmlLang} dir="auto" translate="no">{l.label}</b><small>{l.english}</small>{lang === l.code && <Icon name="check" size={14}/>}
+    </button>)}
+  </div>;
+  return <label className="lang-select" title={t("Language")}>
+    <Icon name="globe" size={16}/>
+    <select value={lang} aria-label={t("Language")} onChange={(e) => setLang(e.target.value as Lang)}>
+      {LANGUAGES.map((l) => <option key={l.code} value={l.code} lang={l.htmlLang} translate="no">{l.label}</option>)}
+    </select>
+  </label>;
+}
 
 // ReadyCA logo. Decorative: it always sits next to the "ReadyCA" wordmark.
 function BrandMark() {
@@ -68,14 +97,14 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 }
 
 function Button({ children, variant = "primary", icon, onClick, disabled = false }: { children: ReactNode; variant?: "primary" | "secondary" | "ghost" | "danger"; icon?: IconName; onClick?: () => void; disabled?: boolean }) {
-  return <button className={`btn btn-${variant}`} onClick={onClick} disabled={disabled}>{icon && <Icon name={icon} size={16}/>}<span>{children}</span></button>;
+  const label = useTranslatedChildren(children);
+  return <button className={`btn btn-${variant}`} onClick={onClick} disabled={disabled}>{icon && <Icon name={icon} size={16}/>}<span>{label}</span></button>;
 }
 
 const nav = [
   ["Dashboard", "grid"], ["My Household", "home"], ["Wildfire Risk", "flame"],
-  ["Evacuation", "route"], ["Preparedness Plan", "check"], ["Emergency Decision Game", "game"],
-  ["AI Readiness Advisor", "spark"], ["Progress", "chart"], ["Sources & Evidence", "book"],
-  ["Preparedness Report", "file"], ["Settings", "settings"],
+  ["Evacuation", "route"], ["Accessibility", "access"], ["Preparedness Plan", "check"], ["Emergency Decision Game", "game"],
+  ["AI Readiness Advisor", "spark"], ["Progress", "chart"], ["Settings", "settings"],
 ] as [string, IconName][];
 
 function ScoreRing({ score, compact = false }: { score: number; compact?: boolean }) {
@@ -91,13 +120,16 @@ function ScoreRing({ score, compact = false }: { score: number; compact?: boolea
 }
 
 function Badge({ children, tone = "green" }: { children: ReactNode; tone?: "green" | "orange" | "blue" | "gray" }) {
-  return <span className={`badge badge-${tone}`}>{children}</span>;
+  return <span className={`badge badge-${tone}`}>{useTranslatedChildren(children)}</span>;
 }
 
 // Readiness state shared by the Dashboard, Plan, Progress, score explainer, notifications, and
 // report: the computed model (lib/readiness.ts), the animated score shown in rings, task
 // actions, and navigation.
-type ReadinessContextValue = { readiness: Readiness; score: number; setTaskDone: (id: string, done: boolean) => void; go: (page: string) => void };
+// `go` also accepts "Preparedness Report" (the Plan tab of the Preparedness Plan) and
+// "Page#section" to scroll to a section, e.g. "Settings#sources".
+type PlanTab = "todo" | "plan";
+type ReadinessContextValue = { readiness: Readiness; score: number; setTaskDone: (id: string, done: boolean) => void; go: (page: string) => void; planTab: PlanTab; setPlanTab: (tab: PlanTab) => void };
 const ReadinessContext = createContext<ReadinessContextValue | null>(null);
 function useReadiness() {
   const value = useContext(ReadinessContext);
@@ -125,6 +157,8 @@ function App() {
   const userId = session?.user.id;
   const user = useMemo(() => userFromSession(session), [session]);
   const [active, setActive] = useState("Dashboard");
+  const [planTab, setPlanTab] = useState<PlanTab>("todo");
+  const { t } = useI18n();
   const [scoreOpen, setScoreOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<"notifications" | "help" | null>(null);
@@ -242,12 +276,20 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [readiness.score, userId, entry]);
 
-  const go = (name: string) => { setActive(name); setMenuOpen(false); setPanel(null); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const go = (target: string) => {
+    const [name, section] = target.split("#");
+    // The Preparedness Report now lives in the Preparedness Plan, as its "Plan" tab.
+    if (name === "Preparedness Report") { setActive("Preparedness Plan"); setPlanTab("plan"); }
+    else { if (name === "Preparedness Plan" && name !== active) setPlanTab("todo"); setActive(name); }
+    setMenuOpen(false); setPanel(null);
+    if (section) window.setTimeout(() => document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+    else window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const openAuth = (mode: "signin" | "signup") => { setAuthMode(mode); setEntry("auth"); };
 
   const householdContext = { profile: household, update: updateHousehold, saveState, saveError };
-  const readinessContext = { readiness, score, setTaskDone, go };
+  const readinessContext = { readiness, score, setTaskDone, go, planTab, setPlanTab };
   const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider>;
 
   if (entry === "landing") return <Landing onStart={() => userId ? setEntry("setup") : openAuth("signup")} onSignIn={() => userId ? setEntry("app") : openAuth("signin")} onExplore={() => setEntry("app")}/>;
@@ -257,22 +299,23 @@ function App() {
 
   return withContext(<div className="app">
     <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
-      <div className="brand" onClick={() => go("Dashboard")}><BrandMark/><div><b>ReadyCA</b><small>WILDFIRE READINESS</small></div></div>
-      <nav>{nav.map(([label, icon]) => <button key={label} className={active === label ? "active" : ""} onClick={() => go(label)}><Icon name={icon}/><span>{label}</span>{active === label && <i/>}</button>)}</nav>
-      <div className="sidebar-foot"><Icon name="shield"/><div><b>Emergency guidance</b><span>Follow official local authority instructions. Call 911 for life-threatening emergencies.</span></div></div>
+      <div className="brand" onClick={() => go("Dashboard")}><BrandMark/><div><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></div></div>
+      <nav>{nav.map(([label, icon]) => <button key={label} className={active === label ? "active" : ""} onClick={() => go(label)}><Icon name={icon}/><span>{t(label)}</span>{active === label && <i/>}</button>)}</nav>
+      <div className="sidebar-foot"><Icon name="shield"/><div><b>{t("Emergency guidance")}</b><span>{t("Follow official local authority instructions. Call 911 for life-threatening emergencies.")}</span></div></div>
     </aside>
 
     <div className="page">
       <header>
-        <button className="mobile-menu" onClick={() => setMenuOpen(!menuOpen)}><Icon name={menuOpen ? "close" : "menu"}/></button>
-        <button className="location" onClick={() => go("Settings")} aria-label="Change preparedness location"><Icon name="pin"/><div><small>PREPAREDNESS LOCATION</small><b>{locationShort(household)}</b></div><Icon name="chevron" size={14}/></button>
+        <button className="mobile-menu" onClick={() => setMenuOpen(!menuOpen)} aria-label={t(menuOpen ? "Close menu" : "Open menu")}><Icon name={menuOpen ? "close" : "menu"}/></button>
+        <button className="location" onClick={() => go("Settings")} aria-label={t("Change preparedness location")}><Icon name="pin"/><div><small>{t("PREPAREDNESS LOCATION")}</small><b>{locationShort(household)}</b></div><Icon name="chevron" size={14}/></button>
         <div className="header-actions">
           <LocalStatusBadge onClick={() => go("Wildfire Risk")}/>
-          <button className={`icon-button ${panel === "help" ? "is-open" : ""}`} aria-label="Help" aria-expanded={panel === "help"} onClick={() => setPanel(panel === "help" ? null : "help")}><Icon name="help"/></button>
+          <LanguageSelect/>
+          <button className={`icon-button ${panel === "help" ? "is-open" : ""}`} aria-label={t("Help")} aria-expanded={panel === "help"} onClick={() => setPanel(panel === "help" ? null : "help")}><Icon name="help"/></button>
           <NotificationBell open={panel === "notifications"} onToggle={() => setPanel(panel === "notifications" ? null : "notifications")} userKey={userId ?? "guest"}/>
           {user.signedIn
-            ? <><button className="avatar" title={`${user.name}${user.email ? ` · ${user.email}` : ""}`} aria-label={`Account settings for ${user.name}`} onClick={() => go("Settings")}>{user.initials}</button><button className="text-button" onClick={signOut}>Sign out</button></>
-            : <button className="text-button" onClick={() => openAuth("signin")}>Sign in</button>}
+            ? <><button className="avatar" title={`${user.name}${user.email ? ` · ${user.email}` : ""}`} aria-label={t("Account settings for {name}", { name: user.name })} onClick={() => go("Settings")}>{user.initials}</button><button className="text-button" onClick={signOut}>{t("Sign out")}</button></>
+            : <button className="text-button" onClick={() => openAuth("signin")}>{t("Sign in")}</button>}
         </div>
         {panel === "notifications" && <NotificationPanel onClose={() => setPanel(null)} userKey={userId ?? "guest"}/>}
         {panel === "help" && <HelpPanel onClose={() => setPanel(null)}/>}
@@ -286,24 +329,25 @@ function App() {
         {active === "AI Readiness Advisor" && <Advisor score={score}/>}
         {active === "Emergency Decision Game" && <DecisionGame/>}
         {active === "Progress" && <Progress/>}
-        {active === "Sources & Evidence" && <Evidence/>}
-        {active === "Preparedness Report" && <Report score={score} go={go}/>}
-        {active === "Preparedness Plan" && <PreparednessPlan/>}
+        {active === "Preparedness Plan" && <PreparednessPlan score={score}/>}
+        {active === "Accessibility" && <Accessibility onSignIn={() => openAuth("signin")}/>}
         {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut}/>}
       </main>
     </div>
     {scoreOpen && <ScoreModal close={() => setScoreOpen(false)}/>}
+    <SensoryAlertHost/>
     {menuOpen && <div className="scrim mobile-only" onClick={() => setMenuOpen(false)}/>}
-    <div className="bottom-nav">{[["Dashboard","grid"],["Wildfire Risk","flame"],["Evacuation","route"],["Progress","chart"]] .map(([label,icon])=><button className={active===label?"active":""} onClick={()=>go(label)} key={label}><Icon name={icon as IconName}/><span>{label==="Wildfire Risk"?"Risk":label}</span></button>)}<button onClick={()=>setMenuOpen(true)}><Icon name="menu"/><span>More</span></button></div>
+    <div className="bottom-nav">{[["Dashboard","grid"],["Wildfire Risk","flame"],["Evacuation","route"],["Progress","chart"]] .map(([label,icon])=><button className={active===label?"active":""} onClick={()=>go(label)} key={label}><Icon name={icon as IconName}/><span>{t(label==="Wildfire Risk"?"Risk":label)}</span></button>)}<button onClick={()=>setMenuOpen(true)}><Icon name="menu"/><span>{t("More")}</span></button></div>
   </div>);
 }
 
 function Landing({onStart,onSignIn,onExplore}:{onStart:()=>void;onSignIn:()=>void;onExplore:()=>void}) {
+  const { t } = useI18n();
   return <div className="landing">
-    <header className="landing-header"><div className="brand"><BrandMark/><div><b>ReadyCA</b><small>WILDFIRE READINESS</small></div></div><div><button className="text-button">How it works</button><button className="text-button">Preparedness resources</button><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div></header>
-    <main className="landing-main"><section className="landing-copy"><Badge tone="orange"><span className="status-dot"/> BUILT FOR CALIFORNIA HOUSEHOLDS</Badge><h1>Be ready before wildfire conditions change.</h1><p>Understand your household's readiness, build a clear evacuation plan, and take the next best step with guidance grounded in trusted emergency sources.</p><div className="landing-actions"><Button onClick={onStart}>Build my readiness plan <Icon name="arrow"/></Button><Button variant="secondary" onClick={onExplore}>Explore the dashboard</Button></div><div className="trust-row"><span><Icon name="shield"/> Evidence-grounded</span><span><Icon name="check"/> Transparent scoring</span><span><Icon name="pin"/> Location-aware</span></div></section>
-    <section className="landing-preview"><div className="preview-alert"><span><Icon name="flame"/></span><div><small>LOCAL WILDFIRE RISK</small><b>Moderate</b><p>No active evacuation order near your location.</p></div></div><div className="preview-score"><ScoreRing score={72}/><div><Badge>GOOD PREPAREDNESS</Badge><h2>Your household has a good start.</h2><p>Complete your evacuation plan to improve your score by 8 points.</p><div className="progress"><i style={{width:"72%"}}/></div></div></div><div className="preview-actions"><span><Icon name="route"/> Create evacuation plan <b>+8</b></span><span><Icon name="box"/> Prepare 72-hour kit <b>+6</b></span></div></section></main>
-    <footer className="landing-footer"><span><Icon name="shield"/> In an emergency, follow official local instructions. Call 911 for life-threatening emergencies.</span><span>Guidance informed by CAL FIRE · Cal OES · FEMA · Ready.gov</span></footer>
+    <header className="landing-header"><div className="brand"><BrandMark/><div><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></div></div><div><LanguageSelect/><button className="text-button">{t("How it works")}</button><button className="text-button">{t("Preparedness resources")}</button><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div></header>
+    <main className="landing-main"><section className="landing-copy"><Badge tone="orange"><span className="status-dot"/> BUILT FOR CALIFORNIA HOUSEHOLDS</Badge><h1>{t("Be ready before wildfire conditions change.")}</h1><p>{t("Understand your household's readiness, build a clear evacuation plan, and take the next best step with guidance grounded in trusted emergency sources.")}</p><div className="landing-actions"><Button onClick={onStart}>Build my readiness plan <Icon name="arrow"/></Button><Button variant="secondary" onClick={onExplore}>Explore the dashboard</Button></div><div className="trust-row"><span><Icon name="shield"/> {t("Evidence-grounded")}</span><span><Icon name="check"/> {t("Transparent scoring")}</span><span><Icon name="pin"/> {t("Location-aware")}</span></div></section>
+    <section className="landing-preview"><div className="preview-alert"><span><Icon name="flame"/></span><div><small>{t("LOCAL WILDFIRE RISK")}</small><b>{t("Moderate")}</b><p>{t("No active evacuation order near your location.")}</p></div></div><div className="preview-score"><ScoreRing score={72}/><div><Badge>{t("Good preparedness").toUpperCase()}</Badge><h2>{t("Your household has a good start.")}</h2><p>{t("Complete your evacuation plan to improve your score by 8 points.")}</p><div className="progress"><i style={{width:"72%"}}/></div></div></div><div className="preview-actions"><span><Icon name="route"/> {t("Create evacuation plan")} <b>+8</b></span><span><Icon name="box"/> {t("Prepare 72-hour kit")} <b>+6</b></span></div></section></main>
+    <footer className="landing-footer"><span><Icon name="shield"/> {t("In an emergency, follow official local instructions. Call 911 for life-threatening emergencies.")}</span><span>{t("Guidance informed by CAL FIRE · Cal OES · FEMA · Ready.gov")}</span></footer>
   </div>;
 }
 
@@ -385,16 +429,16 @@ function formatDuration(seconds: number) {
 }
 
 /** "just now", "12 min ago", "3 hrs ago". */
-function timeAgo(iso: string) {
+function timeAgo(iso: string, t: (text: string, vars?: Record<string, string | number>) => string = (text, vars) => text.replace("{n}", String(vars?.n ?? ""))) {
   const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t("just now");
+  if (minutes < 60) return t("{n} min ago", { n: minutes });
   const hours = Math.floor(minutes / 60);
-  return `${hours} hr${hours === 1 ? "" : "s"} ago`;
+  return t(hours === 1 ? "{n} hr ago" : "{n} hrs ago", { n: hours });
 }
 
 /** "Oct 24, 3:05 PM". */
-const formatSavedAt = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const formatSavedAt = (iso: string) => new Date(iso).toLocaleString(activeLocale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** Distances in directions: "500 ft" under a tenth of a mile, otherwise "2.4 mi". */
 const formatStepMiles = (miles: number) => (miles < 0.1 ? `${Math.max(50, Math.round((miles * 5280) / 50) * 50)} ft` : `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`);
 /** First part of a place label: "Del Mar Fairgrounds, Del Mar, …" → "Del Mar Fairgrounds". */
@@ -683,7 +727,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     <div className="plan-bar no-print" role="tablist" aria-label="Evacuation plans">
       {plans.map((x) => <button key={x.id} role="tab" aria-selected={x.id === plan?.id} className={`plan-chip ${x.id === plan?.id ? "active" : ""}`} onClick={() => selectPlan(x.id)}>
         <span className={`plan-dot ${x.savedAt ? "saved" : ""}`} aria-hidden="true"/>
-        <span className="plan-chip-text"><b>{x.name}</b><small>{x.destination ? shortPlace(x.destination) : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
+        <span className="plan-chip-text"><b translate="no">{x.name}</b><small>{x.destination ? shortPlace(x.destination) : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
       </button>)}
       {plans.length < MAX_EVAC_PLANS && <button className="plan-chip plan-add" onClick={addPlan}><Icon name="pin" size={15}/><span className="plan-chip-text"><b>Add destination</b><small>{plans.length ? "Plan for another direction" : "Start your first plan"}</small></span></button>}
     </div>
@@ -706,7 +750,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
       <Button variant="secondary" icon="file" onClick={() => window.print()} disabled={!routes}>Print route sheet</Button>
     </div>
 
-    <div className="print-only print-head"><b>ReadyCA evacuation route sheet</b><span>{plan?.name} · {home?.label} → {destination?.label}</span>{profile.meetingPoint && <span>Meeting point: {profile.meetingPoint}</span>}<span>Printed {new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. Routes don't know about closures; follow official orders.</span></div>
+    <div className="print-only print-head"><b>ReadyCA evacuation route sheet</b><span>{plan?.name} · {home?.label} → {destination?.label}</span>{profile.meetingPoint && <span>Meeting point: {profile.meetingPoint}</span>}<span>Printed {new Date().toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" })}. Routes don't know about closures; follow official orders.</span></div>
 
     {routes && home && destination && <RouteDiagram routes={routes} home={home} destination={destination}/>}
 
@@ -790,17 +834,19 @@ function LocalOverview({ go }: { go:(n:string)=>void }) {
   const nearest = ranked[0];
   const nearby = ranked.filter((r) => r.miles <= NEARBY_MILES).length;
   const pending = loading || (!at && home.loading);
+  const { t, tn } = useI18n();
+  const durationMin = savedPlan?.primary ? Math.max(1, savedPlan.primary.minutes) : 0;
   return <section className="card local-card">
-    <div className="card-heading"><div><span className="kicker">AROUND YOUR LOCATION</span><h2>Local wildfire overview</h2></div><span className="updated">{retrievedAt ? `Updated ${timeAgo(retrievedAt)}` : loading ? "Loading…" : "Not available"}</span></div>
+    <div className="card-heading"><div><span className="kicker">{t("AROUND YOUR LOCATION")}</span><h2>{t("Local wildfire overview")}</h2></div><span className="updated">{retrievedAt ? t("Updated {ago}", { ago: timeAgo(retrievedAt, t) }) : t(loading ? "Loading…" : "Not available")}</span></div>
     {home.place
       ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={savedPlan?.destination ?? null} route={savedPlan?.primary ?? null} fires={fires} radiusMiles={NEARBY_MILES}/></MapBoundary>
-      : <div className="local-map local-map-empty">{home.loading ? "Finding your location…" : <><b>Set your location to see nearby fires</b><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>Set location</Button></>}</div>}
+      : <div className="local-map local-map-empty">{home.loading ? t("Finding your location…") : <><b>{t("Set your location to see nearby fires")}</b><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>Set location</Button></>}</div>}
     <div className="map-stats">
-      <div><span>Nearest fire detection</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? "Unavailable" : pending || !at ? "—" : nearest ? `${Math.round(nearest.miles)} mi ${directionTo(at, [nearest.f.latitude, nearest.f.longitude])}` : "None in CA"}</b>{nearest?.f.nearest && <small>near {nearest.f.nearest.name}</small>}</div>
-      <div><span>Within {NEARBY_MILES} miles</span><b className={!at || error || pending ? "" : nearby ? "warn-text" : "safe-text"}>{error || pending || !at ? "—" : nearby ? plural(nearby, "detection") : "None"}</b><small>last 24 hours</small></div>
-      <div><span>Evacuation route</span>{savedPlan?.primary ? <><b>{savedPlan.primary.miles} mi · {formatDuration(savedPlan.primary.minutes * 60)}</b><small>to {shortPlace(savedPlan.destination)}{savedPlans.length > 1 ? ` · +${savedPlans.length - 1} more` : ""}</small></> : <><b>Not saved</b><small><button className="link-button" onClick={() => go("Evacuation")}>Plan your route</button></small></>}</div>
+      <div><span>{t("Nearest fire detection")}</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? t("Unavailable") : pending || !at ? "—" : nearest ? t("{miles} mi {dir}", { miles: Math.round(nearest.miles), dir: t(directionTo(at, [nearest.f.latitude, nearest.f.longitude])) }) : t("None in CA")}</b>{nearest?.f.nearest && <small>{t("near {place}", { place: nearest.f.nearest.name })}</small>}</div>
+      <div><span>{t("Within {n} miles", { n: NEARBY_MILES })}</span><b className={!at || error || pending ? "" : nearby ? "warn-text" : "safe-text"}>{error || pending || !at ? "—" : nearby ? tn(nearby, "{n} detection", "{n} detections") : t("None")}</b><small>{t("last 24 hours")}</small></div>
+      <div><span>{t("Evacuation route")}</span>{savedPlan?.primary ? <><b>{savedPlan.primary.miles} {t("mi")} · {durationMin < 60 ? t("{n} min", { n: durationMin }) : durationMin % 60 ? t("{h} hr {m} min", { h: Math.floor(durationMin / 60), m: durationMin % 60 }) : t("{n} hr", { n: durationMin / 60 })}</b><small>{t("to {place}", { place: shortPlace(savedPlan.destination) })}{savedPlans.length > 1 ? ` · ${t("+{n} more", { n: savedPlans.length - 1 })}` : ""}</small></> : <><b>{t("Not saved")}</b><small><button className="link-button" onClick={() => go("Evacuation")}>{t("Plan your route")}</button></small></>}</div>
     </div>
-    {home.approximate && home.place && <p className="local-note">Centered on {profile.location.city || `${profile.location.county} County`}. <button className="link-button" onClick={() => go("Evacuation")}>Set your home address</button> for exact distances.</p>}
+    {home.approximate && home.place && <p className="local-note">{t("Centered on {place}.", { place: profile.location.city || t("{county} County", { county: profile.location.county }) })} <button className="link-button" onClick={() => go("Evacuation")}>{t("Set your home address")}</button> {t("for exact distances.")}</p>}
     <Button variant="secondary" onClick={() => go("Wildfire Risk")}>Open interactive risk map</Button>
   </section>;
 }
@@ -811,7 +857,8 @@ const parseAge=(value:string)=>{const n=Number.parseInt(value,10);return Number.
 const tidy=(value:string)=>value.trim().replace(/\s+/g," ");
 
 function FormActions({onCancel,submitLabel}:{onCancel?:()=>void;submitLabel:string}) {
-  return <div className="hh-form-actions">{onCancel&&<button type="button" className="btn btn-secondary" onClick={onCancel}><span>Cancel</span></button>}<button type="submit" className="btn btn-primary"><span>{submitLabel}</span></button></div>;
+  const { t } = useI18n();
+  return <div className="hh-form-actions">{onCancel&&<button type="button" className="btn btn-secondary" onClick={onCancel}><span>{t("Cancel")}</span></button>}<button type="submit" className="btn btn-primary"><span>{t(submitLabel)}</span></button></div>;
 }
 
 function MemberForm({initial,isOwner=false,onSave,onCancel,submitLabel="Save"}:{initial?:Member;isOwner?:boolean;onSave:(m:Member)=>void;onCancel?:()=>void;submitLabel?:string}) {
@@ -887,14 +934,15 @@ function ContactForm({initial,kind,onSave,onCancel,submitLabel="Save"}:{initial?
 // autoSave: write every change straight to the profile (setup wizard); otherwise save on submit (Settings).
 function LocationForm({autoSave=false,onSaved,submitLabel="Save location"}:{autoSave?:boolean;onSaved?:()=>void;submitLabel?:string}) {
   const { profile, update } = useHousehold();
+  const { t } = useI18n();
   const [county,setCounty]=useState(profile.location.county);
   const [city,setCity]=useState(profile.location.city);
   useEffect(()=>{setCounty(profile.location.county);setCity(profile.location.city)},[profile.location.county,profile.location.city]);
   const save=(next:{county:string;city:string})=>update(p=>({...p,location:{county:next.county,city:tidy(next.city)}}));
   const dirty=county!==profile.location.county||tidy(city)!==profile.location.city;
   return <form className="hh-form" onSubmit={e=>{e.preventDefault();save({county,city});onSaved?.()}}>
-    <label>County<select value={county} required onChange={e=>{setCounty(e.target.value);if(autoSave)save({county:e.target.value,city})}}><option value="">Choose your county</option>{CA_COUNTIES.map(c=><option key={c} value={c}>{c} County</option>)}</select></label>
-    <label>City or community<input value={city} maxLength={60} placeholder="Optional, e.g. Paradise" onChange={e=>{setCity(e.target.value);if(autoSave)save({county,city:e.target.value})}}/></label>
+    <label>{t("County")}<select value={county} required onChange={e=>{setCounty(e.target.value);if(autoSave)save({county:e.target.value,city})}}><option value="">{t("Choose your county")}</option>{CA_COUNTIES.map(c=><option key={c} value={c}>{t("{county} County",{county:c})}</option>)}</select></label>
+    <label>{t("City or community")}<input value={city} maxLength={60} placeholder={t("Optional, e.g. Paradise")} onChange={e=>{setCity(e.target.value);if(autoSave)save({county,city:e.target.value})}}/></label>
     {!autoSave&&<FormActions submitLabel={dirty||!profile.location.county?submitLabel:"Saved"}/>}
   </form>;
 }
@@ -963,7 +1011,7 @@ function PeopleModule() {
       const status=member.planReady?"READY":member.supportNeeds?"NEEDS SUPPORT":"PLAN NEEDED";
       return <article className="person-card" key={member.id} onDragOver={event=>event.preventDefault()} onDrop={()=>{if(draggedRole)assign(draggedRole,member.id);setDraggedRole("")}}>
         <div className={`person-avatar avatar-${member.planReady?"green":member.supportNeeds?"orange":"blue"}`}>{isOwner?user.initials:initials(member.name)}</div>
-        <div className="person-title"><div><h4>{member.name}{isOwner&&<small className="you-tag">You</small>}</h4><span>{memberLabel(member)}</span></div><Badge tone={member.planReady?"green":"orange"}>{status}</Badge></div>
+        <div className="person-title"><div><h4><span translate="no">{member.name}</span>{isOwner&&<small className="you-tag">You</small>}</h4><span>{memberLabel(member)}</span></div><Badge tone={member.planReady?"green":"orange"}>{status}</Badge></div>
         <div className="person-need"><Icon name={member.supportNeeds?"help":"shield"} size={15}/><span>{member.supportNeeds||"No support needs noted"}</span></div>
         <div className="person-actions"><button onClick={()=>saveMember({...member,planReady:!member.planReady})}>{member.planReady?"✓ Go-bag & plan ready":"Mark go-bag & plan ready"}</button><button onClick={()=>setEditing(member.id)}>Edit profile</button>{!isOwner&&<button className="danger-link" onClick={()=>removeMember(member.id)}>Remove</button>}</div>
       </article>;
@@ -992,7 +1040,7 @@ function PetsModule() {
     <div className="pet-grid">{profile.pets.map(pet=>{
       if(editing===pet.id)return <article className="pet-card editing" key={pet.id}><h4>Edit {pet.name}</h4><PetForm initial={pet} onSave={p=>{savePet(p);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
       const score=petScore(pet);
-      return <article className="pet-card" key={pet.id}><RemoveButton label={`Remove ${pet.name}`} onClick={()=>removePet(pet.id)}/><div className={`pet-portrait ${pet.species==="Cat"?"pet-cat":"pet-dog"}`}><Icon name="pet" size={32}/></div><div className="pet-card-head"><div><h4>{pet.name}</h4><span>{pet.species}{pet.age!=null?` · ${plural(pet.age,"year")}`:""}</span></div><strong>{score}%</strong></div><div className="progress"><i style={{width:`${score}%`}}/></div>
+      return <article className="pet-card" key={pet.id}><RemoveButton label={`Remove ${pet.name}`} onClick={()=>removePet(pet.id)}/><div className={`pet-portrait ${pet.species==="Cat"?"pet-cat":"pet-dog"}`}><Icon name="pet" size={32}/></div><div className="pet-card-head"><div><h4 translate="no">{pet.name}</h4><span>{pet.species}{pet.age!=null?` · ${plural(pet.age,"year")}`:""}</span></div><strong>{score}%</strong></div><div className="progress"><i style={{width:`${score}%`}}/></div>
         <div className="pet-checks">{PET_CHECKS.map(([key,label])=><button className="pet-check" key={key} onClick={()=>toggle(pet,key)} aria-pressed={pet.checks[key]}><span className={pet.checks[key]?"done":"missing"}><Icon name={pet.checks[key]?"check":"close"} size={13}/> {label}</span></button>)}</div>
         <Button variant="secondary" onClick={()=>setEditing(pet.id)}>Edit profile</Button></article>;
     })}
@@ -1021,7 +1069,7 @@ function TransportationModule() {
       if(editing===v.id)return <article className="vehicle-card editing" key={v.id}><h4>Edit {v.name}</h4><VehicleForm initial={v} onSave={x=>{saveVehicle(x);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
       const off=unavailable&&i===0, low=v.level<50;
       const levelLabel=v.power==="Electric"?"BATTERY LEVEL":v.power==="Hybrid"?"FUEL / CHARGE":"FUEL LEVEL";
-      return <article className={`vehicle-card ${off?"unavailable":low?"warning":""}`} key={v.id}><RemoveButton label={`Remove ${v.name}`} onClick={()=>removeVehicle(v.id)}/><div className="vehicle-art"><Icon name="car" size={34}/><Badge tone={off?"gray":low?"orange":"green"}>{off?"UNAVAILABLE":low?(v.power==="Electric"?"CHARGE RECOMMENDED":"REFUEL RECOMMENDED"):"EVACUATION READY"}</Badge></div><h4>{v.name}</h4><span>{i===0?"Primary":"Backup"} vehicle · {plural(v.seats,"seat")} · {v.power}</span>
+      return <article className={`vehicle-card ${off?"unavailable":low?"warning":""}`} key={v.id}><RemoveButton label={`Remove ${v.name}`} onClick={()=>removeVehicle(v.id)}/><div className="vehicle-art"><Icon name="car" size={34}/><Badge tone={off?"gray":low?"orange":"green"}>{off?"UNAVAILABLE":low?(v.power==="Electric"?"CHARGE RECOMMENDED":"REFUEL RECOMMENDED"):"EVACUATION READY"}</Badge></div><h4 translate="no">{v.name}</h4><span>{i===0?"Primary":"Backup"} vehicle · {plural(v.seats,"seat")} · {v.power}</span>
         <div className="energy-row"><div><span>{levelLabel}</span><b>{off?"—":`${v.level}%`}</b></div><input className="level-input" type="range" min={0} max={100} step={5} value={v.level} aria-label={`${v.name} ${levelLabel.toLowerCase()}`} onChange={e=>saveVehicle({...v,level:Number(e.target.value)})}/></div>
         <div className="person-actions">{i>0&&<button onClick={()=>makePrimary(v.id)}>Make primary</button>}<button onClick={()=>setEditing(v.id)}>Edit vehicle</button></div></article>;
     })}
@@ -1045,7 +1093,7 @@ function CommunicationModule() {
   const removeContact=(id:string)=>update(p=>({...p,contacts:p.contacts.filter(c=>c.id!==id)}));
   const hasOutOfArea=profile.contacts.some(c=>c.kind==="Out-of-area contact");
   return <div className="communication-module"><div className="comm-summary"><div><span className="kicker">COMMUNICATION READINESS</span><b>{a.communication}%</b><p>{stress?"Cell service outage simulated. Text, messaging, and radio backups remain available.":a.communication===100?"Your contact network and meeting point are complete.":"Your contact network has gaps. Complete the items below to make sure everyone can reconnect."}</p></div><div className="comm-checklist">{a.commChecks.map(([label,ready])=><span className={ready?"ready":"missing"} key={label}><Icon name={ready?"check":"close"} size={13}/>{label}</span>)}</div></div>
-    <section className="network-builder"><div className="network-head"><div><span className="kicker">COMMUNICATION TREE</span><h3>Your emergency contact network</h3></div><Button variant="secondary" onClick={()=>setAdding("Emergency contact")}>Add Contact</Button></div><div className="network-canvas"><div className="network-lines"/><div className="network-node root-node"><span>{user.initials}</span><b>{user.firstName}</b><small>Plan owner</small></div>
+    <section className="network-builder"><div className="network-head"><div><span className="kicker">COMMUNICATION TREE</span><h3>Your emergency contact network</h3></div><Button variant="secondary" onClick={()=>setAdding("Emergency contact")}>Add Contact</Button></div><div className="network-canvas"><div className="network-lines"/><div className="network-node root-node"><span>{user.initials}</span><b translate="no">{user.firstName}</b><small>Plan owner</small></div>
       {CONTACT_SLOTS.map(([kind,slot,abbr,recommended])=>{
         const matches=profile.contacts.filter(c=>c.kind===kind);
         const first=matches[0];
@@ -1053,7 +1101,7 @@ function CommunicationModule() {
         return <div className={`network-node ${slot}`} key={kind}><span>{abbr}</span><b>{kind}</b><small>{first.name}{first.detail?` · ${first.detail}`:""}{matches.length>1?` +${matches.length-1}`:""}</small></div>;
       })}</div>
       {adding&&<div className="hh-inline"><h4>Add a contact</h4><ContactForm key={adding} kind={adding} submitLabel="Add contact" onSave={addContact} onCancel={()=>setAdding(null)}/></div>}
-      {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=><li key={c.id}><span className="hh-list-initials">{initials(c.name)}</span><div><b>{c.name}</b><small>{c.kind}{c.detail?` · ${c.detail}`:""}</small></div><RemoveButton label={`Remove ${c.name}`} onClick={()=>removeContact(c.id)}/></li>)}</ul>}
+      {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=><li key={c.id}><span className="hh-list-initials">{initials(c.name)}</span><div><b translate="no">{c.name}</b><small>{c.kind}{c.detail?` · ${c.detail}`:""}</small></div><RemoveButton label={`Remove ${c.name}`} onClick={()=>removeContact(c.id)}/></li>)}</ul>}
       <form className="hh-form hh-meeting" onSubmit={e=>{e.preventDefault();update(p=>({...p,meetingPoint:tidy(meetingPoint)}))}}><label className="hh-wide">Emergency meeting point<input value={meetingPoint} maxLength={80} placeholder="e.g. Library parking lot on Main St" onChange={e=>setMeetingPoint(e.target.value)}/></label><FormActions submitLabel={profile.meetingPoint&&tidy(meetingPoint)===profile.meetingPoint?"Saved":"Save meeting point"}/></form>
     </section>
     {!hasOutOfArea&&<div className="comm-gap"><span><Icon name="help"/></span><div><b>No out-of-area emergency contact</b><p>Local networks may be congested or unavailable during a regional emergency.</p></div><strong>+4 pts</strong><Button onClick={()=>setAdding("Out-of-area contact")}>Quick fix</Button></div>}
@@ -1068,7 +1116,7 @@ function SaveStatus({onSignIn}:{onSignIn:()=>void}) {
   return <div className={`save-status ${saveState}`} aria-live="polite"><Icon name={saveState==="saving"?"clock":"check"} size={15}/><span>{saveState==="saving"?"Saving…":"All changes saved to your account"}</span></div>;
 }
 
-function formatDay(iso:string){return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}
+function formatDay(iso:string){return new Date(`${iso}T12:00:00`).toLocaleDateString(activeLocale,{month:"short",day:"numeric",year:"numeric"})}
 
 function Household({onSignIn}:{onSignIn:()=>void}) {
   const { profile, update } = useHousehold();
@@ -1109,7 +1157,10 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
               if(editingItem===item.name)return <ResourceEditor key={item.name} name={item.name} state={state} onSave={change=>{setResource(item.name,change);setEditingItem(null)}} onCancel={()=>setEditingItem(null)}/>;
               return <article className={`inventory-item status-${status}`} key={item.name}>
                 <span className="inventory-status">{status==="ready"?<Icon name="check" size={14}/>:status==="attention"?<Icon name="clock" size={14}/>:<Icon name="close" size={14}/>}</span>
-                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${status}`}>{status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span></div><p><Icon name="pin" size={13}/>{state?.location||(status==="missing"?"Not in inventory":"Storage location not set")}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small></div>
+                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${status}`}>{status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span></div><p><Icon name="pin" size={13}/>{state?.location||(status==="missing"?"Not in inventory":"Storage location not set")}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small>
+                  {/* Missing or low supplies link to matching Home Depot products. */}
+                  {status!=="ready"&&<ShopForNeeds needs={needsForResource(item.name)} label="Find it"/>}
+                </div>
                 <div className="inventory-quantity"><span>QUANTITY</span><b>{status==="missing"||!state?.quantity?"—":state.quantity}</b></div>
                 {status==="ready"?<button className="inventory-more" onClick={()=>setEditingItem(item.name)}>Update</button>:<button className="inventory-fix" onClick={()=>setResource(item.name,{status:"ready"})}>Mark ready</button>}
               </article>;
@@ -1118,7 +1169,7 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
         })}</div>
 
         <section className="gap-analysis"><div className="gap-heading"><div><span className="kicker">AUTOMATED GAP ANALYSIS</span><h3>{plural(gaps.length,"resource gap")} need{gaps.length===1?"s":""} your attention</h3><p>Prioritized by readiness impact for your household.</p></div><span className="ai-grounded"><Icon name="spark" size={15}/> Profile-informed</span></div>
-          <div className="gap-grid">{[...gaps].sort((x,y)=>y.impact-x.impact).slice(0,3).map(item=><article className={`gap-card ${statusOf(item.name)}`} key={item.name}><div><span className="gap-icon"><Icon name={statusOf(item.name)==="attention"?"clock":"box"}/></span><Badge tone="orange">{statusOf(item.name)==="attention"?"CHECK QUANTITY":"MISSING ITEM"}</Badge></div><h4>{item.name}</h4><p>{item.why}</p><div className="gap-impact"><span>Readiness impact</span><b>+{item.impact} pts</b></div><Button variant="secondary" onClick={()=>setResource(item.name,{status:"ready"})}>{statusOf(item.name)==="attention"?"Update supply":"Add to inventory"} <Icon name="arrow" size={14}/></Button></article>)}</div>
+          <div className="gap-grid">{[...gaps].sort((x,y)=>y.impact-x.impact).slice(0,3).map(item=><article className={`gap-card ${statusOf(item.name)}`} key={item.name}><div><span className="gap-icon"><Icon name={statusOf(item.name)==="attention"?"clock":"box"}/></span><Badge tone="orange">{statusOf(item.name)==="attention"?"CHECK QUANTITY":"MISSING ITEM"}</Badge></div><h4>{item.name}</h4><p>{item.why}</p><div className="gap-impact"><span>Readiness impact</span><b>+{item.impact} pts</b></div><Button variant="secondary" onClick={()=>setResource(item.name,{status:"ready"})}>{statusOf(item.name)==="attention"?"Update supply":"Add to inventory"} <Icon name="arrow" size={14}/></Button><ShopForNeeds needs={needsForResource(item.name)} label="Find it"/></article>)}</div>
           {gaps.length===0&&<div className="all-ready"><Icon name="check"/><div><b>Your tracked resources are ready</b><span>Continue checking expiration dates and inspecting supplies every six months.</span></div></div>}
         </section>
       </div>:section==="Overview"?<HouseholdOverview/>:section==="People"?<PeopleModule/>:section==="Pets"?<PetsModule/>:section==="Transportation"?<TransportationModule/>:<CommunicationModule/>}
@@ -1141,80 +1192,261 @@ function ResourceEditor({name,state,onSave,onCancel}:{name:string;state?:Househo
   </form></article>;
 }
 
-// ---- Readiness Advisor: a guided chat over a curated question bank (lib/advisor.ts) ----
+// ---- Preparedness products (Home Depot scrape) ----------------------------------
+// Product suggestions shown in the Advisor, on Preparedness Plan tasks and on
+// Household resources. Data: src/data/preparedness_products.json, built from the
+// Home Depot scrape by src/preprocess_products.py; needs and wording: lib/products.ts.
 
-type ChatMessage = { id: number; role: "user" | "ai"; text?: string; questionId?: string; answer?: AdvisorAnswer; fallback?: boolean };
-const FALLBACK_SUGGESTIONS = ["first", "missing", "score-calc"];
+/** Load the product catalogue once (lazily, it's a separate chunk). `null` while loading or after an error. */
+function useProductCatalog(enabled = true): { catalog: ProductCatalog | null; error: boolean } {
+  const [catalog, setCatalog] = useState<ProductCatalog | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    loadProducts().then((c) => live && setCatalog(c), () => live && setError(true));
+    return () => { live = false; };
+  }, [enabled]);
+  return { catalog, error };
+}
 
-function AdvisorReply({message,asked,onAsk,county}:{message:ChatMessage;asked:Set<string>;onAsk:(id:string)=>void;county:string}) {
-  const q = message.questionId ? QUESTION_BY_ID[message.questionId] : null;
-  // After an unmatched question, always offer something: unasked questions first, then the defaults.
-  const pool = q ? q.related : [...FALLBACK_SUGGESTIONS, ...ADVISOR_QUESTIONS.map(x => x.id)];
-  const unasked = [...new Set(pool)].filter(id => !asked.has(id));
-  const followUps = (q || unasked.length ? unasked : FALLBACK_SUGGESTIONS).slice(0, 3);
-  return <div className="message ai-message">
-    {message.fallback
-      ? <p>I don't have an answer for that yet. I can help with common questions about ReadyCA and your household plan, like these:</p>
-      : message.answer && <>{message.answer.paragraphs.map(p => <p key={p}>{p}</p>)}{message.answer.list && <ul>{message.answer.list.map(item => <li key={item}>{item}</li>)}</ul>}{message.answer.after?.map(p => <p key={p}>{p}</p>)}</>}
-    {q && <div className="citation"><Icon name="shield" size={14}/> {q.category === "Your plan" ? `Personalized from your household profile · CAL FIRE, Ready.gov${county ? `, ${county} OES` : ""}` : "ReadyCA preparedness guide"}</div>}
-    {followUps.length > 0 && <div className="follow-ups">{!message.fallback && <span>Related questions</span>}{followUps.map(id => <button key={id} onClick={() => onAsk(id)}>{QUESTION_BY_ID[id].question}</button>)}</div>}
+/** One product: image, name, brand, price (CAD), rating, store stock with aisle/bay, and a link to homedepot.ca. */
+function ProductCard({ product, catalog }: { product: Product; catalog: ProductCatalog }) {
+  // homedepot.ca's image CDN doesn't always serve images to other sites; fall back to an icon.
+  const [imageFailed, setImageFailed] = useState(false);
+  return <a className="product-card" href={product.link} target="_blank" rel="noreferrer" aria-label={`${product.name}, ${formatPrice(catalog, product.price)}, opens homedepot.ca`}>
+    {product.image && !imageFailed ? <img src={product.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageFailed(true)}/> : <span className="product-img-placeholder"><Icon name="box"/></span>}
+    <span className="product-info">
+      <b>{product.name}</b>
+      <small>{product.brand}{product.rating ? ` · ★ ${product.rating.toFixed(1)} (${product.reviews.toLocaleString(activeLocale)})` : ""}</small>
+      <span className="product-meta">
+        <span className="product-price">{formatPrice(catalog, product.price)}{product.wasPrice && product.wasPrice > (product.price ?? 0) ? <s> ${product.wasPrice.toFixed(2)}</s> : null}</span>
+        <span className={`product-stock ${product.inStock ? "in" : "out"}`}>{stockLabel(product)}</span>
+      </span>
+    </span>
+    <Icon name="external" size={13}/>
+  </a>;
+}
+
+/** A titled group of products with an optional "Before you buy" caution. */
+function ProductGroupView({ title, caution, products, catalog, limit }: { title: string; caution?: string; products: Product[]; catalog: ProductCatalog; limit?: number }) {
+  return <section className="product-group">
+    <h4>{title}</h4>
+    {caution && <p className="product-caution"><Icon name="shield" size={13}/> <span><b>Before you buy:</b> {caution}</span></p>}
+    <div className="product-list">{products.slice(0, limit).map((p) => <ProductCard key={p.id} product={p} catalog={catalog}/>)}</div>
+  </section>;
+}
+
+/**
+ * A collapsible "Shop for this" panel for a plan task or household resource.
+ * The catalogue is only downloaded the first time someone opens a panel.
+ */
+function ShopForNeeds({ needs, label = "Shop for this" }: { needs: Need[]; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const { catalog, error } = useProductCatalog(open);
+  if (!needs.length) return null;
+  return <div className={`shop-panel ${open ? "open" : ""}`}>
+    <button type="button" className="text-button shop-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <Icon name="box" size={14}/> {open ? "Hide products" : `${label} at The Home Depot`}
+    </button>
+    {open && (error ? <p className="shop-empty">Product suggestions couldn't be loaded. Please try again.</p>
+      : !catalog ? <p className="shop-empty">Loading products...</p>
+      : <div className="shop-body">
+          {needs.map((need) => {
+            const products = productsFor(catalog, need.id);
+            return products.length
+              ? <ProductGroupView key={need.id} title={need.label} caution={need.caution} products={products} catalog={catalog} limit={3}/>
+              : <p className="shop-empty" key={need.id}><b>{need.label}:</b> not found in this store's product data. Check a local hardware or emergency-supply store.</p>;
+          })}
+          <p className="product-source">{sourceNote(catalog)}</p>
+        </div>)}
   </div>;
 }
 
+// ---- Readiness Advisor --------------------------------------------------------
+// A rule-based guided chat. All of the answering logic lives in lib/advisorEngine.ts:
+//   * ReadyCA FAQ + personalized plan answers come from lib/advisor.ts,
+//   * wildfire guidance, incidents and statistics are quoted from CAL FIRE's
+//     fire.ca.gov content (src/cleaned_output.md, parsed by lib/calfireKnowledge.ts
+//     and organised into topics by lib/calfireTopics.ts).
+// This component only keeps the conversation, draws replies, and wires up buttons.
+
+// `typed` user messages are the person's own words, shown exactly as written (never translated).
+type ChatMessage = { id: number; role: "user"; text: string; typed: boolean } | { id: number; role: "ai"; reply: Reply };
+
+/** Draw answer blocks: paragraphs, sub-headings, bulleted/numbered lists and label/value tables. */
+function AnswerBlocks({ blocks }: { blocks: Block[] }) {
+  return <>{blocks.map((b, i) => {
+    if (b.kind === "p") return <p key={i}>{b.text}</p>;
+    if (b.kind === "heading") return <h4 key={i}>{b.text}</h4>;
+    if (b.kind === "list") return b.ordered
+      ? <ol key={i}>{b.items.map((t, j) => <li key={j}>{t}</li>)}</ol>
+      : <ul key={i}>{b.items.map((t, j) => <li key={j}>{t}</li>)}</ul>;
+    return <dl className="facts" key={i}>{b.rows.map(([label, value], j) => <div key={j}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+  })}</>;
+}
+
+/** Long answers (e.g. the full home hardening checklist) show this many blocks until expanded. */
+const COLLAPSE_AFTER = 10;
+
+/**
+ * One advisor message. Quoted fire.ca.gov content is shown in a quote box with its
+ * attribution and source links; Home Depot product suggestions are shown as cards
+ * with their own source note. `catalog` is needed to format product prices.
+ */
+function AdvisorReply({ reply, onAction, disabled, catalog }: { reply: Reply; onAction: (s: Suggestion) => void; disabled: boolean; catalog: ProductCatalog | null }) {
+  const { t, lang, machine } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  // Answers are written in English and translated on the page; people can check the original.
+  const [original, setOriginal] = useState(false);
+  const translated = lang !== "en" && (machine === "device" || machine === "server");
+  const long = reply.blocks.length > COLLAPSE_AFTER + 2;
+  // Cut the collapsed view before any trailing sub-headings so none is left dangling without
+  // its content. Only long replies are cut (short ones have fewer blocks than COLLAPSE_AFTER).
+  let cut = Math.min(COLLAPSE_AFTER, reply.blocks.length);
+  while (long && cut > 1 && reply.blocks[cut - 1]?.kind === "heading") cut--;
+  const shown = long && !expanded ? reply.blocks.slice(0, cut) : reply.blocks;
+  return <div className={`message ai-message advisor-reply${reply.kind === "urgent" ? " urgent" : ""}`} translate={original ? "no" : undefined} lang={original ? "en" : undefined}>
+    {reply.lead.map(p => <p key={p}>{p}</p>)}
+    {reply.blocks.length > 0 && (reply.quoted
+      ? <blockquote className="quoted" cite={reply.sources[0]?.url}>
+          <AnswerBlocks blocks={shown}/>
+          {long && <button type="button" className="text-button show-more" onClick={() => setExpanded(e => !e)}>{expanded ? "Show less" : "Show the full answer"}</button>}
+        </blockquote>
+      : <AnswerBlocks blocks={reply.blocks}/>)}
+    {reply.personal.length > 0 && <div className="personal"><Icon name="home" size={14}/><div>{reply.personal.map(p => <p key={p}>{p}</p>)}</div></div>}
+    {catalog && reply.products.length > 0 && <div className="advisor-products">
+      {reply.products.map(g => <ProductGroupView key={g.title} title={g.title} caution={g.caution} products={g.products} catalog={catalog}/>)}
+    </div>}
+    {reply.after.map(p => <p key={p}>{p}</p>)}
+    {reply.productNote && <p className="product-source">{reply.productNote}</p>}
+    {reply.attribution && <div className="citation">
+      <Icon name="shield" size={14}/>
+      <span>Source: “{reply.attribution}”{reply.sources.map(s => <span key={s.url}> · <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></span>)}</span>
+    </div>}
+    {reply.note && <div className="citation"><Icon name="shield" size={14}/> {reply.note}</div>}
+    {reply.suggestions.length > 0 && <div className="follow-ups">
+      {reply.suggestionsLabel && <span>{reply.suggestionsLabel}</span>}
+      {reply.suggestions.map(s => <button type="button" key={actionKey(s.action)} disabled={disabled} onClick={() => onAction(s)}>{s.label}</button>)}
+    </div>}
+    {translated && <div className="mt-note"><Icon name="globe" size={12}/><span>{t("Translated automatically")}</span><button type="button" className="text-button" onClick={() => setOriginal(o => !o)}>{t(original ? "Show translation" : "Show original (English)")}</button></div>}
+  </div>;
+}
+
+/** Tabs of quick questions under the chat. "Wildfire topics" opens CAL FIRE topic groups. */
+type SuggestionTab = "Your plan" | "Wildfire topics" | "About ReadyCA";
+
 function Advisor({score}:{score:number}) {
-  const { readiness } = useReadiness();
+  const { readiness, go } = useReadiness();
   const user = useCurrentUser();
   const { profile } = useHousehold();
+  const { t, lang, toEnglish } = useI18n();
+  // The same improvement paths as the Preparedness Plan's To do.
+  const paths = useMemo(() => improvementPaths(profile, readiness), [profile, readiness]);
+  const topPath = paths.find((p) => p.recommended) ?? null;
+  const otherPaths = paths.filter((p) => p !== topPath);
   const [messages,setMessages]=useState<ChatMessage[]>([]);
   const [typing,setTyping]=useState(false);
   const [draft,setDraft]=useState("");
-  const [category,setCategory]=useState<AdvisorQuestion["category"]>("Your plan");
+  const [tab,setTab]=useState<SuggestionTab>("Your plan");
+  const [kbError,setKbError]=useState(false);
   const nextId=useRef(1);
   const replyTimer=useRef<number|undefined>(undefined);
+  const convo=useRef<ConversationState>(newConversation()); // misses, last fire discussed, etc.
+  const generation=useRef(0); // bumped by "Clear chat" so a pending reply is dropped
   const log=useRef<HTMLDivElement>(null);
-  const asked=new Set(messages.filter(m=>m.role==="ai"&&m.questionId).map(m=>m.questionId!));
-  const county=countyLabel(profile);
+  const asked=convo.current.asked;
 
+  // Start downloading/parsing the CAL FIRE content as soon as the Advisor opens.
+  useEffect(()=>{loadKnowledge().catch(()=>setKbError(true))},[]);
+  // Home Depot product suggestions (loaded in parallel; the chat still works without them).
+  const { catalog } = useProductCatalog();
   useEffect(()=>{log.current?.scrollTo({top:log.current.scrollHeight,behavior:"smooth"})},[messages,typing]);
   useEffect(()=>()=>window.clearTimeout(replyTimer.current),[]);
 
-  const send=(userText:string,question:AdvisorQuestion|null)=>{
+  /**
+   * Show the user's message, then the advisor's reply after a short "typing"
+   * pause. `answer` runs against the knowledge base and the household profile
+   * as they are at the moment the question is asked.
+   */
+  const send=(userText:string,answer:(kb:KnowledgeBase,ctx:AdvisorContext,english:string)=>Reply,typed=false)=>{
     if(typing||!userText.trim())return;
     const id=nextId.current; nextId.current+=2;
-    setMessages(m=>[...m,{id,role:"user",text:userText.trim()}]);
+    const gen=generation.current;
+    const text=userText.trim();
+    setMessages(m=>[...m,{id,role:"user",text,typed}]);
     setTyping(true);
-    // Answer from the profile as it is when the question is asked, after a short "typing" pause.
-    const ctx={profile,score,firstName:user.firstName,signedIn:user.signedIn};
-    replyTimer.current=window.setTimeout(()=>{
+    const pause=new Promise(resolve=>{replyTimer.current=window.setTimeout(resolve,650)});
+    // Products are optional: if they fail to load, the engine says so for shopping questions only.
+    const products=loadProducts().catch(()=>null);
+    // The engine understands English, so a question typed in another language is translated
+    // first (left as typed when no translation is available; fire and place names still match).
+    const english=typed&&lang!=="en"?toEnglish(text).catch(()=>text):Promise.resolve(text);
+    Promise.all([loadKnowledge(),products,english,pause]).then(([kb,catalog,englishText])=>{
+      const ctx={profile,score,firstName:user.firstName,signedIn:user.signedIn,catalog};
+      if(gen!==generation.current)return;
+      // Compute the reply once, outside the state updater: React StrictMode calls
+      // updaters twice, and the engine updates conversation memory (e.g. the
+      // reprompt counter), so it must run exactly once per message.
+      const reply=answer(kb,ctx,englishText);
       setTyping(false);
-      setMessages(m=>[...m,question?{id:id+1,role:"ai",questionId:question.id,answer:question.answer(ctx)}:{id:id+1,role:"ai",fallback:true}]);
-    },650);
+      setMessages(m=>[...m,{id:id+1,role:"ai",reply}]);
+    }).catch(()=>{
+      if(gen!==generation.current)return;
+      setTyping(false); setKbError(true);
+    });
   };
-  const ask=(questionId:string)=>{const q=QUESTION_BY_ID[questionId];send(q.question,q)};
-  const submit=()=>{send(draft,matchQuestion(draft));setDraft("")};
+  /** A suggestion button: run its action directly (no text matching needed). */
+  const act=(s:Suggestion)=>send(s.label,(kb,ctx)=>respondToAction(s.action,kb,ctx,convo.current));
+  /** Free text from the input box. */
+  const submit=()=>{send(draft,(kb,ctx,english)=>respondToText(english,kb,ctx,convo.current),true);setDraft("")};
+  const clear=()=>{generation.current+=1;window.clearTimeout(replyTimer.current);convo.current=newConversation();setTyping(false);setMessages([])};
 
-  return <div><PageTitle kicker="EVIDENCE-GROUNDED GUIDANCE" title="AI Readiness Advisor" copy="Ask common questions about ReadyCA and get answers personalized to your household profile and readiness score."/>
-    <div className="grounded"><Icon name="shield"/> Grounded in your household profile + verified sources</div>
+  // Quick questions for the selected tab.
+  const quick: Suggestion[] = tab==="Wildfire topics"
+    ? MENU_SUGGESTIONS.filter(s=>s.action.type==="group")
+    : [
+        ...ADVISOR_QUESTIONS.filter(q=>q.category===(tab==="Your plan"?"Your plan":"About ReadyCA")).map(q=>({label:q.question,action:{type:"faq",id:q.id} as Action})),
+        // Personalized shopping list from the Home Depot data (missing household supplies).
+        ...(tab==="Your plan"?[{label:"Build my shopping list",action:{type:"shopping-list"} as Action}]:[]),
+      ];
+
+  return <div><PageTitle kicker="EVIDENCE-GROUNDED GUIDANCE" title="AI Readiness Advisor" copy="Ask about your household plan, or about wildfire preparedness, past fires and statistics from CAL FIRE (fire.ca.gov)."/>
+    <div className="grounded"><Icon name="shield"/> Grounded in your household profile + California Department of Forestry and Fire Protection - fire.ca.gov</div>
     <div className="advisor-layout"><section className="card chat">
-      <div className="advisor-intro"><div className="ai-mark"><Icon name="spark"/></div><div><b>ReadyCA Advisor</b><span>Guided answers · personalized to your household</span></div>{messages.length>0&&<button className="text-button chat-clear" onClick={()=>{window.clearTimeout(replyTimer.current);setTyping(false);setMessages([])}}>Clear chat</button>}</div>
+      <div className="advisor-intro"><div className="ai-mark"><Icon name="spark"/></div><div><b>ReadyCA Advisor</b><span>Guided answers · CAL FIRE guidance · personalized to your household</span></div>{messages.length>0&&<button className="text-button chat-clear" onClick={clear}>Clear chat</button>}</div>
       <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Advisor conversation">
-        <div className="message ai-message"><p>Hi {user.firstName}! I answer common questions about ReadyCA and your household's wildfire plan. Choose a question below or type your own.</p></div>
-        {messages.map(m=>m.role==="user"?<div className="message user-message" key={m.id}>{m.text}</div>:<AdvisorReply key={m.id} message={m} asked={asked} onAsk={ask} county={county}/>)}
+        <div className="message ai-message"><p>{t("Hi {name}!", { name: user.firstName })} I can help with your household's wildfire plan and answer questions using CAL FIRE's guidance from fire.ca.gov: defensible space, home hardening, evacuation, burn permits, past fires, statistics and more.</p><p>I also know your Preparedness Plan: ask “Which area should I improve first?” or “What's in our evacuation plan?” Or try “How far should my shed be from my house?” Type “menu” anytime to browse topics.</p></div>
+        {messages.map(m=>m.role==="user"?<div className="message user-message" key={m.id} translate={m.typed?"no":undefined} dir="auto">{m.text}</div>:<AdvisorReply key={m.id} reply={m.reply} onAction={act} disabled={typing} catalog={catalog}/>)}
         {typing&&<div className="message ai-message typing" aria-label="Advisor is typing"><i/><i/><i/></div>}
+        {kbError&&<div className="message ai-message"><p>Sorry, CAL FIRE's information couldn't be loaded right now. Please try again in a moment.</p></div>}
       </div>
       <div className="suggestions">
-        <div className="suggestion-tabs" role="tablist">{(["Your plan","About ReadyCA"] as const).map(c=><button role="tab" aria-selected={category===c} className={category===c?"active":""} onClick={()=>setCategory(c)} key={c}>{c==="About ReadyCA"?"Frequently asked":"Your plan"}</button>)}</div>
-        {ADVISOR_QUESTIONS.filter(q=>q.category===category).map(q=><button className={asked.has(q.id)?"asked":""} disabled={typing} onClick={()=>ask(q.id)} key={q.id}>{asked.has(q.id)&&<Icon name="check" size={11}/>}{q.question}</button>)}
+        <div className="suggestion-tabs" role="tablist">{(["Your plan","Wildfire topics","About ReadyCA"] as const).map(c=><button role="tab" aria-selected={tab===c} className={tab===c?"active":""} onClick={()=>setTab(c)} key={c}>{c==="About ReadyCA"?"Frequently asked":c}</button>)}</div>
+        {quick.map(s=>{const done=asked.has(actionKey(s.action));return <button className={done?"asked":""} disabled={typing} onClick={()=>act(s)} key={actionKey(s.action)}>{done&&<Icon name="check" size={11}/>}{s.label}</button>})}
       </div>
-      <form className="chat-input" onSubmit={e=>{e.preventDefault();submit()}}><input value={draft} maxLength={200} placeholder="Ask about your readiness plan..." aria-label="Ask the advisor a question" onChange={e=>setDraft(e.target.value)}/><button type="submit" aria-label="Send" disabled={typing||!draft.trim()}><Icon name="arrow"/></button></form>
-    </section><aside className="advisor-recs"><span className="kicker">RECOMMENDED FOR YOU</span><h2>Turn guidance into action</h2>{readiness.next.length===0?<p className="next-empty"><Icon name="check"/> Every task in your plan is done.</p>:readiness.next.slice(0,2).map(t=><article className="card advisor-card" key={t.id}><Badge tone="orange">{t.category.toUpperCase()}</Badge><h3>{t.title}</h3><div><span>Why this matters</span><p>{t.why}</p></div><div className="impact"><span>Estimated effort <b>{t.time}</b></span><span>Readiness impact <b>+{scoreGain(readiness,t)} pts</b></span></div><div className="source"><Icon name="shield" size={14}/> Verified · {t.source}</div><TaskAction task={t} compact/></article>)}</aside></div>
+      <form className="chat-input" onSubmit={e=>{e.preventDefault();submit()}}><input value={draft} maxLength={200} dir="auto" placeholder="Ask about your plan, defensible space, a past fire..." aria-label="Ask the advisor a question" onChange={e=>setDraft(e.target.value)}/><button type="submit" aria-label="Send" disabled={typing||!draft.trim()}><Icon name="arrow"/></button></form>
+    </section><aside className="advisor-recs"><span className="kicker">RECOMMENDED FOR YOU</span><h2>From your To do</h2>
+      {!topPath?<p className="next-empty"><Icon name="check"/> Every improvement path is complete.</p>:<article className="card advisor-card advisor-path">
+        <div className="advisor-path-head"><span className="path-icon"><Icon name={topPath.icon}/></span><div><Badge tone="orange">START HERE</Badge><h3>{topPath.title}</h3></div></div>
+        <div className="progress"><i style={{width:`${topPath.pct}%`}}/></div><small className="advisor-path-meta">{topPath.done} of {topPath.total} done · {topPath.pct}%</small>
+        <div><span>Why this path</span><p>{phrase(topPath.reasons[0])}</p></div>
+        <ul className="advisor-path-tasks">{topPath.tasks.filter(t=>!t.done).slice(0,2).map(t=><li key={t.id}><div><b>{t.title}</b><small>{t.time} · +{scoreGain(readiness,t)} pts · {t.source}</small></div><TaskAction task={t} compact/></li>)}</ul>
+        <div className="advisor-path-actions"><Button variant="secondary" onClick={()=>act({label:"Which area should I improve first?",action:{type:"faq",id:"paths"}})} disabled={typing}>Ask why</Button><Button variant="ghost" onClick={()=>go("Preparedness Plan")}>Open my To do <Icon name="arrow"/></Button></div>
+      </article>}
+      {otherPaths.length>0&&<ul className="advisor-other-paths">{otherPaths.map(p=><li key={p.id}><Icon name={p.icon} size={14}/><span>{p.title}</span><b>{p.status==="done"?"Done":`${p.pct}%`}</b></li>)}</ul>}
+    </aside></div>
     <div className="ai-disclaimer"><b>Advisor answers are not emergency alerts.</b> They explain preparedness guidance and never replace evacuation orders. Follow local authorities during an emergency.</div>
   </div>;
 }
 
-// ---- Emergency Decision Game: five practice modes (content in lib/games.ts) ----
+// ---- Emergency Decision Game: six practice modes (content in lib/games.ts) ----
+// Replayability: every round draws a fresh random set from larger pools, answers are
+// shuffled, scenarios have difficulty levels, missed questions can be retried, and a daily
+// challenge (the same for everyone each day) keeps a day streak.
 
 const GAME_MODES:{id:string;title:string;copy:string;icon:IconName}[]=[
+  {id:"daily",title:"Daily Challenge",copy:"Five new questions every day. Keep your streak going.",icon:"clock"},
   {id:"scenarios",title:"Scenario Decisions",copy:"Make the right call as a fire approaches.",icon:"flame"},
   {id:"bag",title:"Go-Bag Challenge",copy:"Pack the essentials with limited space.",icon:"box"},
   {id:"steps",title:"Evacuation Steps",copy:"Put the evacuation steps in order.",icon:"route"},
@@ -1222,27 +1454,84 @@ const GAME_MODES:{id:string;title:string;copy:string;icon:IconName}[]=[
   {id:"alerts",title:"Alert Match",copy:"Match each alert to what it means.",icon:"bell"},
 ];
 
-// Best scores are a per-browser convenience only, so storage failures are ignored.
-function loadBestScores():Record<string,number>{try{return JSON.parse(localStorage.getItem("readyca-game-best")??"{}")}catch{return {}}}
+// Game progress is a per-browser convenience only, so storage failures are ignored.
+type GameStats={best:Record<string,number>;plays:Record<string,number>;daily:{last:string|null;streak:number;bestStreak:number;scores:Record<string,number>}};
+const GAME_STATS_DEFAULT:GameStats={best:{},plays:{},daily:{last:null,streak:0,bestStreak:0,scores:{}}};
+function loadGameStats():GameStats{
+  try{
+    const saved=JSON.parse(localStorage.getItem("readyca-game-stats")??"null");
+    if(saved)return{...GAME_STATS_DEFAULT,...saved,daily:{...GAME_STATS_DEFAULT.daily,...saved.daily}};
+    return{...GAME_STATS_DEFAULT,best:JSON.parse(localStorage.getItem("readyca-game-best")??"{}")}; // older best-score format
+  }catch{return GAME_STATS_DEFAULT}
+}
+function saveGameStats(s:GameStats){try{localStorage.setItem("readyca-game-stats",JSON.stringify(s))}catch{/* optional */}}
 
-function GameResult({score,total,onReplay,children}:{score:number;total:number;onReplay:()=>void;children?:ReactNode}) {
+function GameResult({score,total,onReplay,replayLabel="New round",children,extra}:{score:number;total:number;onReplay:()=>void;replayLabel?:string;children?:ReactNode;extra?:ReactNode}) {
   const pct=Math.round(score/total*100);
-  return <div className="game-result"><div className="game-result-score"><b>{score}</b><span>/ {total}</span></div><h2>{pct===100?"Perfect score!":pct>=70?"Strong preparedness":"Keep practicing"}</h2><p>{pct===100?"You know exactly what to do.":pct>=70?"You got most of these right. Review the ones you missed.":"Each round builds the instincts you'll need. Review the explanations and try again."}</p>{children}<Button onClick={onReplay}>Play again <Icon name="arrow"/></Button></div>;
+  return <div className="game-result"><div className="game-result-score"><b>{score}</b><span>/ {total}</span></div><h2>{pct===100?"Perfect score!":pct>=70?"Strong preparedness":"Keep practicing"}</h2><p>{pct===100?"You know exactly what to do.":pct>=70?"You got most of these right. Review the ones you missed.":"Each round builds the instincts you'll need. Review the explanations and try again."}</p>{children}<div className="game-result-actions">{extra}<Button onClick={onReplay}>{replayLabel} <Icon name="arrow"/></Button></div></div>;
+}
+
+/** One multiple-choice question; myths become Myth / Fact choices. */
+type QuizQuestion={key:string;kind:"scenario"|"myth";prompt:string;options:string[];correct:number;why:string;level?:Scenario["level"]};
+const fromScenario=(s:Scenario):QuizQuestion=>({key:s.q,kind:"scenario",prompt:s.q,options:s.opts,correct:s.correct,why:s.why,level:s.level});
+const fromMyth=(m:typeof MYTHS[number]):QuizQuestion=>({key:m.statement,kind:"myth",prompt:`“${m.statement}”`,options:["Myth","Fact"],correct:m.fact?1:0,why:m.why});
+
+/** Plays a list of questions: answer, explanation, score, streak, optional timer, results. */
+function QuizRound({questions,label,timer=false,onFinish,onNewRound,newRoundLabel,resultExtra}:{questions:QuizQuestion[];label:string;timer?:boolean;onFinish:(score:number,total:number)=>void;onNewRound:()=>void;newRoundLabel?:string;resultExtra?:ReactNode}) {
+  const [list,setList]=useState(questions);
+  const [step,setStep]=useState(0),[selected,setSelected]=useState<number|null>(null),[points,setPoints]=useState(0),[streak,setStreak]=useState(0),[missed,setMissed]=useState<QuizQuestion[]>([]),[done,setDone]=useState(false);
+  const [timed,setTimed]=useState(false),[seconds,setSeconds]=useState(30);
+  const [retrying,setRetrying]=useState(false);
+  useEffect(()=>{setList(questions);setStep(0);setSelected(null);setPoints(0);setStreak(0);setMissed([]);setDone(false);setRetrying(false);setSeconds(30)},[questions]);
+  useEffect(()=>{if(!timer||!timed||selected!==null||done)return;const id=window.setInterval(()=>setSeconds(s=>{if(s<=1){window.clearInterval(id);setSelected(-1);setStreak(0);setMissed(m=>[...m,list[step]]);return 0}return s-1}),1000);return()=>window.clearInterval(id)},[timer,timed,selected,step,done,list]);
+  const q=list[step];
+  const pick=(i:number)=>{if(selected!==null)return;setSelected(i);if(i===q.correct){setPoints(p=>p+1);setStreak(s=>s+1)}else{setStreak(0);setMissed(m=>[...m,q])}};
+  const next=()=>{setSeconds(30);if(step<list.length-1){setStep(x=>x+1);setSelected(null)}else{setDone(true);if(!retrying)onFinish(points,list.length)}};
+  const retryMissed=()=>{setRetrying(true);setList(missed.map(m=>({...m,key:`${m.key}#retry`})));setStep(0);setSelected(null);setPoints(0);setStreak(0);setMissed([]);setDone(false);setSeconds(30)};
+  if(done)return <section className="card game-card"><GameResult score={points} total={list.length} onReplay={onNewRound} replayLabel={newRoundLabel} extra={missed.length>0&&<Button variant="secondary" onClick={retryMissed}>{`Retry ${missed.length} missed`}</Button>}>
+    {retrying&&<p className="game-hint">Practice round: retries don't change your best score.</p>}{resultExtra}
+  </GameResult></section>;
+  const scenario=q.kind==="scenario";
+  return <section className={`card game-card ${scenario&&timed?`pressure-${Math.ceil(seconds/10)}`:""}`}>{scenario&&timed&&<div className="smoke-layer"/>}
+    <div className="game-top"><div><Badge tone="orange">{`${label} ${String(step+1).padStart(2,"0")}`}</Badge>{q.level&&<Badge tone="gray">{q.level.toUpperCase()}</Badge>}{retrying&&<Badge tone="blue">RETRY</Badge>}</div>
+      <div className="timer-control">{timer&&<button className={timed?"on":""} onClick={()=>{setTimed(!timed);setSeconds(30)}}><Icon name="clock" size={14}/> Time pressure {timed?"on":"off"}</button>}{timer&&timed&&<span className={seconds<=10?"urgent":""}>{seconds}s</span>}<span>Score: <b>{points} / {step+(selected!==null?1:0)}</b>{streak>=2&&<> · Streak <b>{streak}</b></>}</span></div></div>
+    {scenario&&<div className="scenario-map"><div className="scenario-fire"><Icon name="flame"/><i/></div><div className="scenario-home"><Icon name="home"/></div><div className="scenario-road"/></div>}
+    <div className="scenario-progress">{list.map((_,i)=><i className={i<=step?"active":""} key={i}/>)}</div>
+    <h2>{q.prompt}</h2>
+    <div className={`answers ${scenario?"":"myth-answers"}`}>{q.options.map((o,i)=><button className={selected===null?"":i===q.correct?"correct":i===selected?"wrong":"dim"} onClick={()=>pick(i)} key={o}><span>{scenario?String.fromCharCode(65+i):o[0]}</span><b>{o}</b>{selected!==null&&i===q.correct&&<Icon name="check"/>}</button>)}</div>
+    {selected!==null&&<div className={`explanation ${selected===q.correct?"correct":"review"}`}><div><Icon name={selected===q.correct?"check":"help"}/></div><div><b>{selected===q.correct?"Correct":selected===-1?"Time's up. Review the safest action":scenario?"Not quite. Review this choice":`Not quite. It's a ${q.correct===1?"fact":"myth"}`}</b><p>{q.why}</p><div className="source"><Icon name="shield" size={14}/> CAL FIRE Ready for Wildfire · Ready.gov</div></div></div>}
+    <div className="game-actions"><span>{scenario?"Pick the safest action.":"Answer quickly to build a streak."}</span><Button onClick={next} disabled={selected===null}>{step===list.length-1?"See final score":"Next question"} <Icon name="arrow"/></Button></div>
+  </section>;
 }
 
 function ScenarioGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
-  const [step,setStep]=useState(0),[selected,setSelected]=useState<number|null>(null),[points,setPoints]=useState(0),[done,setDone]=useState(false);
-  const [timed,setTimed]=useState(false),[seconds,setSeconds]=useState(30);
-  useEffect(()=>{if(!timed||selected!==null||done)return;const timer=window.setInterval(()=>setSeconds(s=>{if(s<=1){window.clearInterval(timer);setSelected(-1);return 0}return s-1}),1000);return()=>window.clearInterval(timer)},[timed,selected,step,done]);
-  const s=SCENARIOS[step];
-  const pick=(i:number)=>{if(selected!==null)return;setSelected(i);if(i===s.correct)setPoints(p=>p+1)};
-  const next=()=>{setSeconds(30);if(step<SCENARIOS.length-1){setStep(x=>x+1);setSelected(null)}else{setDone(true);onFinish(points,SCENARIOS.length)}};
-  const replay=()=>{setStep(0);setSelected(null);setPoints(0);setSeconds(30);setDone(false)};
-  if(done)return <section className="card game-card"><GameResult score={points} total={SCENARIOS.length} onReplay={replay}/></section>;
-  return <section className={`card game-card pressure-${Math.ceil(seconds/10)}`}><div className="smoke-layer"/><div className="game-top"><div><Badge tone="orange">SCENARIO {String(step+1).padStart(2,"0")}</Badge><Badge tone="gray">{s.level.toUpperCase()}</Badge></div><div className="timer-control"><button className={timed?"on":""} onClick={()=>{setTimed(!timed);setSeconds(30)}}><Icon name="clock" size={14}/> Time pressure {timed?"on":"off"}</button>{timed&&<span className={seconds<=10?"urgent":""}>{seconds}s</span>}<span>Score: <b>{points} / {step+(selected!==null?1:0)}</b></span></div></div><div className="scenario-map"><div className="scenario-fire"><Icon name="flame"/><i/></div><div className="scenario-home"><Icon name="home"/></div><div className="scenario-road"/></div><div className="scenario-progress">{SCENARIOS.map((_,i)=><i className={i<=step?"active":""} key={i}/>)}</div><h2>{s.q}</h2><div className="answers">{s.opts.map((o,i)=><button className={selected===null?"":i===s.correct?"correct":i===selected?"wrong":"dim"} onClick={()=>pick(i)} key={o}><span>{String.fromCharCode(65+i)}</span><b>{o}</b>{selected!==null&&i===s.correct&&<Icon name="check"/>}</button>)}</div>
-    {selected!==null&&<div className={`explanation ${selected===s.correct?"correct":"review"}`}><div><Icon name={selected===s.correct?"check":"help"}/></div><div><b>{selected===s.correct?"Correct":selected===-1?"Time expired — review the safest action":"Good practice — review this choice"}</b><h3>Preparedness principle</h3><p>{s.why}</p><div className="source"><Icon name="shield" size={14}/> Verified principle · CAL FIRE Ready for Wildfire</div></div></div>}
-    <div className="game-actions"><span>Preparedness level: <b>{points>=Math.ceil(SCENARIOS.length*0.7)?"Strong":"Building"}</b></span><Button onClick={next} disabled={selected===null}>{step===SCENARIOS.length-1?"See final score":"Next scenario"} <Icon name="arrow"/></Button></div>
-  </section>;
+  const [level,setLevel]=useState<Scenario["level"]|"Mixed">("Mixed");
+  const [round,setRound]=useState(0);
+  const questions=useMemo(()=>drawScenarios(6,level).map(fromScenario),[level,round]);
+  const pool=level==="Mixed"?SCENARIOS.length:SCENARIOS.filter(s=>s.level===level).length;
+  return <>
+    <div className="game-options"><span id="scenario-level">Difficulty</span><div className="segmented small" role="radiogroup" aria-labelledby="scenario-level">{(["Mixed","Foundation","Intermediate","Advanced"] as const).map(l=><button key={l} role="radio" aria-checked={level===l} className={level===l?"active":""} onClick={()=>{setLevel(l);setRound(r=>r+1)}}>{l}</button>)}</div><small>{`${Math.min(6,pool)} of ${pool} scenarios each round, in a new order every time.`}</small></div>
+    <QuizRound questions={questions} label="SCENARIO" timer onFinish={onFinish} onNewRound={()=>setRound(r=>r+1)}/>
+  </>;
+}
+
+function MythGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
+  const [round,setRound]=useState(0);
+  const questions=useMemo(()=>shuffle(MYTHS).slice(0,8).map(fromMyth),[round]);
+  return <QuizRound questions={questions} label="STATEMENT" onFinish={onFinish} onNewRound={()=>setRound(r=>r+1)}/>;
+}
+
+/** Same five questions for everyone today; finishing it extends the day streak. */
+function DailyGame({stats,onComplete}:{stats:GameStats;onComplete:(score:number,total:number)=>void}) {
+  const today=todayISO();
+  const [practice,setPractice]=useState(0);
+  const questions=useMemo(()=>{const d=dailyChallenge(today);return[...d.scenarios.map(fromScenario),...d.myths.map(fromMyth)]},[today,practice]);
+  const playedToday=stats.daily.last===today;
+  const streakNote=<div className="daily-streak"><Icon name="flame" size={16}/><span>{stats.daily.streak>0?<><b>{`${stats.daily.streak}-day streak`}</b>{` · best ${stats.daily.bestStreak}`}</>:<b>Start a streak today</b>}</span></div>;
+  return <>
+    <div className="game-options"><span>{new Date().toLocaleDateString(activeLocale,{weekday:"long",month:"long",day:"numeric"})}</span>{streakNote}<small>{playedToday?`Done today: ${stats.daily.scores[today]} of ${questions.length}. Play again for practice, or come back tomorrow for new questions.`:"A new mix of scenarios and myths every day."}</small></div>
+    <QuizRound questions={questions} label="DAILY" onFinish={(s,total)=>{if(!playedToday)onComplete(s,total)}} onNewRound={()=>setPractice(p=>p+1)} newRoundLabel="Play again (practice)" resultExtra={<div className="daily-result">{streakNote}<p className="game-hint">New questions tomorrow.</p></div>}/>
+  </>;
 }
 
 function GoBagGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
@@ -1292,74 +1581,60 @@ function StepsGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
   </section>;
 }
 
-function MythGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
-  const [round,setRound]=useState(0);
-  const deck=useMemo(()=>shuffle(MYTHS),[round]);
-  const [index,setIndex]=useState(0),[answer,setAnswer]=useState<boolean|null>(null),[points,setPoints]=useState(0),[streak,setStreak]=useState(0),[done,setDone]=useState(false);
-  const card=deck[index];
-  const pick=(fact:boolean)=>{if(answer!==null)return;setAnswer(fact);if(fact===card.fact){setPoints(p=>p+1);setStreak(s=>s+1)}else setStreak(0)};
-  const next=()=>{if(index<deck.length-1){setIndex(i=>i+1);setAnswer(null)}else{setDone(true);onFinish(points,deck.length)}};
-  const replay=()=>{setRound(r=>r+1);setIndex(0);setAnswer(null);setPoints(0);setStreak(0);setDone(false)};
-  if(done)return <section className="card game-card"><GameResult score={points} total={deck.length} onReplay={replay}/></section>;
-  const right=answer!==null&&answer===card.fact;
-  return <section className="card game-card">
-    <div className="game-top"><div><Badge tone="orange">MYTH OR FACT</Badge><Badge tone="gray">{index+1} OF {deck.length}</Badge></div><span>Score: <b>{points}</b>{streak>=2&&<> · Streak <b>{streak}</b></>}</span></div>
-    <div className="scenario-progress">{deck.map((_,i)=><i className={i<=index?"active":""} key={i}/>)}</div>
-    <h2>“{card.statement}”</h2>
-    <div className="answers myth-answers">{[false,true].map(fact=><button key={String(fact)} className={answer===null?"":fact===card.fact?"correct":fact===answer?"wrong":"dim"} onClick={()=>pick(fact)}><span>{fact?"F":"M"}</span><b>{fact?"Fact":"Myth"}</b>{answer!==null&&fact===card.fact&&<Icon name="check"/>}</button>)}</div>
-    {answer!==null&&<div className={`explanation ${right?"correct":"review"}`}><div><Icon name={right?"check":"help"}/></div><div><b>{right?"Correct":"Not quite"} — it's a {card.fact?"fact":"myth"}</b><p>{card.why}</p></div></div>}
-    <div className="game-actions"><span>Answer quickly to build a streak.</span><Button onClick={next} disabled={answer===null}>{index===deck.length-1?"See final score":"Next statement"} <Icon name="arrow"/></Button></div>
-  </section>;
-}
-
 function AlertMatchGame({onFinish}:{onFinish:(score:number,total:number)=>void}) {
   const [round,setRound]=useState(0);
-  const meanings=useMemo(()=>shuffle(ALERTS.map(a=>a.meaning)),[round]);
-  const terms=useMemo(()=>shuffle(ALERTS.map(a=>a.term)),[round]);
+  // Five of the alerts each round, so rounds differ.
+  const set=useMemo(()=>shuffle(ALERTS).slice(0,5),[round]);
+  const meanings=useMemo(()=>shuffle(set.map(a=>a.meaning)),[set]);
+  const terms=useMemo(()=>shuffle(set.map(a=>a.term)),[set]);
   const [selected,setSelected]=useState<string|null>(null);
   const [matched,setMatched]=useState<string[]>([]);
   const [missed,setMissed]=useState<string[]>([]); // terms matched wrong at least once
   const [wrongFlash,setWrongFlash]=useState<string|null>(null);
-  const done=matched.length===ALERTS.length;
-  const score=ALERTS.length-missed.length;
+  const done=matched.length===set.length;
+  const score=set.length-missed.length;
   const choose=(meaning:string)=>{
     if(!selected||done)return;
-    if(ALERTS.find(a=>a.term===selected)?.meaning===meaning){
+    if(set.find(a=>a.term===selected)?.meaning===meaning){
       const next=[...matched,selected];setMatched(next);setSelected(null);
-      if(next.length===ALERTS.length)onFinish(ALERTS.length-missed.length,ALERTS.length);
+      if(next.length===set.length)onFinish(set.length-missed.length,set.length);
     }else{
       if(!missed.includes(selected))setMissed(m=>[...m,selected]);
       setWrongFlash(meaning);window.setTimeout(()=>setWrongFlash(null),600);
     }
   };
   const replay=()=>{setRound(r=>r+1);setSelected(null);setMatched([]);setMissed([]);setWrongFlash(null)};
-  const termFor=(meaning:string)=>ALERTS.find(a=>a.meaning===meaning)!.term;
+  const termFor=(meaning:string)=>set.find(a=>a.meaning===meaning)!.term;
   return <section className="card game-card">
-    <div className="game-top"><div><Badge tone="orange">ALERT MATCH</Badge><Badge tone="gray">KNOW YOUR ALERTS</Badge></div><span>Matched: <b>{matched.length} / {ALERTS.length}</b></span></div>
+    <div className="game-top"><div><Badge tone="orange">ALERT MATCH</Badge><Badge tone="gray">{`${set.length} OF ${ALERTS.length} ALERTS`}</Badge></div><span>Matched: <b>{matched.length} / {set.length}</b></span></div>
     <h2>Select an alert, then select what it means.</h2>
     <div className="match-grid">
       <div className="match-col">{terms.map(t=><button key={t} className={matched.includes(t)?"correct":selected===t?"selected":""} disabled={matched.includes(t)||done} onClick={()=>setSelected(t)} aria-pressed={selected===t}>{matched.includes(t)&&<Icon name="check" size={14}/>}{t}</button>)}</div>
       <div className="match-col meanings">{meanings.map(m=>{const isMatched=matched.includes(termFor(m));return <button key={m} className={isMatched?"correct":wrongFlash===m?"wrong":""} disabled={isMatched||!selected||done} onClick={()=>choose(m)}>{isMatched&&<b>{termFor(m)}: </b>}{m}</button>})}</div>
     </div>
-    {done?<GameResult score={score} total={ALERTS.length} onReplay={replay}><p className="game-hint">Score counts alerts matched correctly on the first try. Sign up for your county's official alerts so you get warnings and orders directly.</p></GameResult>
+    {done?<GameResult score={score} total={set.length} onReplay={replay}><p className="game-hint">Score counts alerts matched correctly on the first try. Each round uses a different set of alerts.</p></GameResult>
       :<div className="game-actions"><span>{selected?`Now select what “${selected}” means.`:"Select an alert to start."}</span></div>}
   </section>;
 }
 
 function DecisionGame() {
-  const [mode,setMode]=useState("scenarios");
-  const [best,setBest]=useState<Record<string,number>>(loadBestScores);
+  const [mode,setMode]=useState("daily");
+  const [stats,setStats]=useState<GameStats>(loadGameStats);
+  const update=(change:(s:GameStats)=>GameStats)=>setStats(s=>{const next=change(s);saveGameStats(next);return next});
   const finish=(id:string)=>(score:number,total:number)=>{
     const pct=Math.round(score/total*100);
-    setBest(current=>{
-      if((current[id]??-1)>=pct)return current;
-      const next={...current,[id]:pct};
-      try{localStorage.setItem("readyca-game-best",JSON.stringify(next))}catch{/* best scores are optional */}
-      return next;
-    });
+    update(s=>({...s,best:{...s.best,[id]:Math.max(s.best[id]??-1,pct)},plays:{...s.plays,[id]:(s.plays[id]??0)+1}}));
   };
-  return <div className="game-page"><PageTitle kicker="PRACTICE UNDER PRESSURE" title="Wildfire Ready: Emergency Decision Game" copy="Build the instincts you'll need when a wildfire approaches. Choose a game mode."/>
-    <div className="game-modes" role="tablist">{GAME_MODES.map(m=><button role="tab" aria-selected={mode===m.id} className={mode===m.id?"active":""} onClick={()=>setMode(m.id)} key={m.id}><span className="game-mode-icon"><Icon name={m.icon}/></span><b>{m.title}</b><small>{m.copy}</small>{best[m.id]!=null&&<em>Best: {best[m.id]}%</em>}</button>)}</div>
+  const finishDaily=(score:number,total:number)=>{
+    const today=todayISO(),yesterday=isoDay(new Date(Date.now()-86_400_000));
+    finish("daily")(score,total);
+    update(s=>{const streak=s.daily.last===today?s.daily.streak:s.daily.last===yesterday?s.daily.streak+1:1;return{...s,daily:{last:today,streak,bestStreak:Math.max(s.daily.bestStreak,streak),scores:{...Object.fromEntries(Object.entries(s.daily.scores).slice(-30)),[today]:score}}}});
+  };
+  const totalPlays=Object.values(stats.plays).reduce((a,b)=>a+b,0);
+  return <div className="game-page"><PageTitle kicker="PRACTICE UNDER PRESSURE" title="Wildfire Ready: Emergency Decision Game" copy="Build the instincts you'll need when a wildfire approaches. Every round is different."/>
+    {totalPlays>0&&<div className="game-stats"><span><b>{totalPlays}</b> rounds played</span><span><b>{stats.daily.streak}</b> day streak</span><span><b>{Object.values(stats.best).filter(v=>v===100).length}</b> perfect modes</span></div>}
+    <div className="game-modes" role="tablist">{GAME_MODES.map(m=><button role="tab" aria-selected={mode===m.id} className={mode===m.id?"active":""} onClick={()=>setMode(m.id)} key={m.id}><span className="game-mode-icon"><Icon name={m.icon}/></span><b>{m.title}</b><small>{m.copy}</small>{m.id==="daily"?(stats.daily.last===todayISO()?<em>Done today ✓</em>:stats.daily.streak>0?<em>{stats.daily.streak}-day streak</em>:null):stats.best[m.id]!=null&&<em>Best: {stats.best[m.id]}% · {stats.plays[m.id]??1} played</em>}</button>)}</div>
+    {mode==="daily"&&<DailyGame stats={stats} onComplete={finishDaily}/>}
     {mode==="scenarios"&&<ScenarioGame onFinish={finish("scenarios")}/>}
     {mode==="bag"&&<GoBagGame onFinish={finish("bag")}/>}
     {mode==="steps"&&<StepsGame onFinish={finish("steps")}/>}
@@ -1368,18 +1643,24 @@ function DecisionGame() {
   </div>;
 }
 
-function Evidence() {
-  const sources=[
-    ["Keep an emergency kit ready for evacuation.","California Governor's Office of Emergency Services","Emergency Preparedness Guide","Updated March 2024","Emergency supplies"],
-    ["Know at least two ways out of your neighborhood.","CAL FIRE","Ready for Wildfire: Go! Guide","Updated May 2024","Evacuation planning"],
-    ["Choose an out-of-area household contact.","Federal Emergency Management Agency","Make a Family Emergency Plan","Reviewed January 2024","Communication"],
-    ["Include pets in your emergency plan.","Ready.gov","Pets and Animals Preparedness","Updated February 2024","Pet readiness"],
-  ];
-  return <div><PageTitle kicker="TRUST & TRANSPARENCY" title="Sources & Evidence" copy="See exactly where ReadyCA's preparedness recommendations come from."/>
-    <div className="evidence-note"><Icon name="shield"/><div><b>Every recommendation is traceable</b><span>ReadyCA prioritizes current guidance from official emergency management and public safety organizations.</span></div></div>
-    <div className="filter-row"><button className="active">All sources</button><button>CAL FIRE</button><button>Cal OES</button><button>FEMA</button><button>Ready.gov</button></div>
-    <div className="source-grid">{sources.map((s,i)=><article className="card source-card" key={s[0]}><div className="source-logo">{["CA","CF","F","R"][i]}</div><Badge tone="blue">✓ VERIFIED SOURCE</Badge><span className="source-topic">{s[4]}</span><h3>{s[0]}</h3><div className="evidence-copy"><span>Source organization</span><b>{s[1]}</b><span>Publication</span><b>{s[2]}</b><small>{s[3]}</small></div><p><b>Evidence</b> Official guidance recommends this action as part of household emergency planning and safe evacuation readiness.</p><Button variant="secondary">View Source <Icon name="external" size={15}/></Button></article>)}</div>
-  </div>;
+// Settings → Sources & evidence: the public guidance behind the plan and the live data feeds.
+const SOURCE_MARK: Record<SourceOrg, string> = { "CAL FIRE": "CF", "Cal OES": "OES", FEMA: "FEMA", "Ready.gov": "RG", CDPH: "PH", Data: "DATA" };
+
+function SourcesSection() {
+  const { t, tn } = useI18n();
+  const [org, setOrg] = useState<SourceOrg | "All">("All");
+  const shown = SOURCES.filter((s) => org === "All" || s.org === org);
+  const taskCount = org === "All" || org === "Data" ? 0 : PLAN_TASKS.filter((task) => task.source === org).length;
+  return <SettingsSection id="sources" icon="book" title="Sources & evidence" copy="Where ReadyCA's guidance and data come from. Every task in your plan names its source.">
+    <div className="chip-row" role="group" aria-label={t("Filter sources")}>{(["All", ...SOURCE_ORGS] as (SourceOrg | "All")[]).map((o) => <button key={o} type="button" className={`chip ${org === o ? "active" : ""}`} aria-pressed={org === o} onClick={() => setOrg(o)}>{o === "All" ? t("All sources") : o === "Data" ? t("Live data") : o}</button>)}</div>
+    {taskCount > 0 && <p className="source-count"><Icon name="check" size={14}/>{tn(taskCount, "{n} task in your plan follows {org} guidance.", "{n} tasks in your plan follow {org} guidance.", { org })}</p>}
+    <ul className="source-list">{shown.map((s) => <li className="source-row" key={s.url + s.title}>
+      <span className={`source-mark ${s.org === "Data" ? "data" : ""}`} aria-hidden="true">{SOURCE_MARK[s.org]}</span>
+      <div className="source-text"><span className="source-topic">{t(s.topic)}</span><b>{t(s.title)}</b><small>{s.publisher}</small><p>{t(s.use)}</p></div>
+      <a className="btn btn-secondary" href={s.url} target="_blank" rel="noreferrer" aria-label={`${t("Open")}: ${t(s.title)}`}><span>{t("Open")}</span><Icon name="external" size={14}/></a>
+    </li>)}</ul>
+    <p className="settings-note"><Icon name="shield" size={14}/> {t("ReadyCA follows these public sources but isn't affiliated with them, and it never replaces official instructions.")}</p>
+  </SettingsSection>;
 }
 
 // ---- preparedness report --------------------------------------------------------
@@ -1411,7 +1692,9 @@ function ReportSection({ title, kicker, children, className = "" }: { title: str
   return <section className={`report-section ${className}`}>{kicker && <span className="kicker">{kicker}</span>}<h2>{title}</h2>{children}</section>;
 }
 
-function Report({ score, go }: { score: number; go: (n: string) => void }) {
+function Report({ score, embedded = false }: { score: number; embedded?: boolean }) {
+  const { t } = useI18n();
+  const { go } = useReadiness();
   const user = useCurrentUser();
   const household = `${possessive(user.name)} household`;
   const { profile } = useHousehold();
@@ -1479,8 +1762,10 @@ function Report({ score, go }: { score: number; go: (n: string) => void }) {
     }
   };
 
-  return <div className="report-page">
-    <PageTitle kicker="PERSONALIZED SUMMARY" title="Your Family Preparedness Report" copy={`Personalized for ${household} · ${countyLabel(profile) || "Location not set"} · Generated ${generated.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`}/>
+  const subtitle = t("Personalized for {household} · {place} · Generated {date}", { household, place: countyLabel(profile) || t("Location not set"), date: generated.toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" }) });
+  return <div className={`report-page ${embedded ? "embedded" : ""}`}>
+    {embedded ? <div className="report-intro no-print"><h2>{t("Your household's emergency plan")}</h2><p>{subtitle}</p></div>
+      : <PageTitle kicker="PERSONALIZED SUMMARY" title="Your Family Preparedness Report" copy={subtitle}/>}
     <div className="report-toolbar no-print">
       <Button icon="download" onClick={() => window.print()}>Print / Save as PDF</Button>
       <Button variant="secondary" icon="external" onClick={share}>Share plan</Button>
@@ -1520,13 +1805,13 @@ function Report({ score, go }: { score: number; go: (n: string) => void }) {
             </div>
             <div className="report-box">
               <h3><Icon name="phone" size={16}/> Who to contact</h3>
-              {profile.contacts.length ? <ul className="report-list">{profile.contacts.map((c) => <li key={c.id}><b>{c.name}</b><span>{c.kind}{c.detail ? ` · ${c.detail}` : ""}</span></li>)}</ul> : <p className="report-missing">No contacts saved.</p>}
+              {profile.contacts.length ? <ul className="report-list">{profile.contacts.map((c) => <li key={c.id}><b translate="no">{c.name}</b><span>{c.kind}{c.detail ? ` · ${c.detail}` : ""}</span></li>)}</ul> : <p className="report-missing">No contacts saved.</p>}
               {!profile.contacts.some((c) => c.kind === "Out-of-area contact") && <p className="report-missing">Add an out-of-area contact: local phone lines often jam during a regional emergency.</p>}
             </div>
             <div className="report-box">
               <h3><Icon name="users" size={16}/> Who's evacuating</h3>
-              <ul className="report-list">{people.map((m) => <li key={m.id}><b>{m.name}</b><span>{memberLabel(m)}{m.supportNeeds ? ` · Needs: ${m.supportNeeds}` : ""}</span><i className={m.planReady ? "ok" : "todo"}>{m.planReady ? "Ready" : "Not confirmed"}</i></li>)}
-                {profile.pets.map((pet) => { const todo = PET_CHECKS.filter(([k]) => !pet.checks[k]).map(([, l]) => l.toLowerCase()); return <li key={pet.id}><b>{pet.name}</b><span>{pet.species}{todo.length ? ` · Still needs: ${todo.join(", ")}` : ""}</span><i className={todo.length ? "todo" : "ok"}>{todo.length ? "Not ready" : "Ready"}</i></li>; })}</ul>
+              <ul className="report-list">{people.map((m) => <li key={m.id}><b translate="no">{m.name}</b><span>{memberLabel(m)}{m.supportNeeds ? ` · Needs: ${m.supportNeeds}` : ""}</span><i className={m.planReady ? "ok" : "todo"}>{m.planReady ? "Ready" : "Not confirmed"}</i></li>)}
+                {profile.pets.map((pet) => { const todo = PET_CHECKS.filter(([k]) => !pet.checks[k]).map(([, l]) => l.toLowerCase()); return <li key={pet.id}><b translate="no">{pet.name}</b><span>{pet.species}{todo.length ? ` · Still needs: ${todo.join(", ")}` : ""}</span><i className={todo.length ? "todo" : "ok"}>{todo.length ? "Not ready" : "Ready"}</i></li>; })}</ul>
             </div>
             <div className="report-box">
               <h3><Icon name="shield" size={16}/> Who does what</h3>
@@ -1534,7 +1819,7 @@ function Report({ score, go }: { score: number; go: (n: string) => void }) {
             </div>
             <div className="report-box">
               <h3><Icon name="car" size={16}/> Vehicles</h3>
-              {profile.vehicles.length ? <ul className="report-list">{profile.vehicles.map((v) => <li key={v.id}><b>{v.name}</b><span>{v.seats} seats · {v.power === "Electric" ? "Charge" : "Fuel"} {v.level}%</span><i className={v.level >= 50 ? "ok" : "todo"}>{v.level >= 50 ? "OK" : v.power === "Electric" ? "Charge" : "Refuel"}</i></li>)}</ul> : <p className="report-missing">No vehicle added.</p>}
+              {profile.vehicles.length ? <ul className="report-list">{profile.vehicles.map((v) => <li key={v.id}><b translate="no">{v.name}</b><span>{v.seats} seats · {v.power === "Electric" ? "Charge" : "Fuel"} {v.level}%</span><i className={v.level >= 50 ? "ok" : "todo"}>{v.level >= 50 ? "OK" : v.power === "Electric" ? "Charge" : "Refuel"}</i></li>)}</ul> : <p className="report-missing">No vehicle added.</p>}
               <div className="report-kv"><span>Seats for everyone</span><b className={a.seats >= a.seatsNeeded ? "safe-text" : "warn-text"}>{a.seats} seats for {a.seatsNeeded} people and pets</b></div>
             </div>
             <div className="report-box">
@@ -1597,7 +1882,7 @@ function Report({ score, go }: { score: number; go: (n: string) => void }) {
           </ul>
         </ReportSection>
 
-        <footer className="report-footer">Generated by ReadyCA on {generated.toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" })} from your household profile. Fire history: CAL FIRE incident records{fireHistory?.period ? ` ${fireHistory.period}` : ""}. Live detections: NASA FIRMS. Routes: OpenStreetMap contributors via OSRM. This plan supports, and never replaces, instructions from emergency officials.</footer>
+        <footer className="report-footer">Generated by ReadyCA on {generated.toLocaleString(activeLocale, { dateStyle: "long", timeStyle: "short" })} from your household profile. Fire history: CAL FIRE incident records{fireHistory?.period ? ` ${fireHistory.period}` : ""}. Live detections: NASA FIRMS. Routes: OpenStreetMap contributors via OSRM. This plan supports, and never replaces, instructions from emergency officials.</footer>
       </div>
     </article>
   </div>;
@@ -1608,7 +1893,7 @@ function Report({ score, go }: { score: number; go: (n: string) => void }) {
 /** "Oct 24" (adds the year when it isn't this year). */
 function formatDate(iso: string) {
   const d = new Date(`${iso.slice(0, 10)}T12:00:00`);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+  return d.toLocaleDateString(activeLocale, { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
 }
 
 const CATEGORY_ICON: Record<TaskCategory, IconName> = { Evacuation: "route", Communication: "phone", Household: "users", Supplies: "box", Transportation: "car", Pets: "pet", "Home protection": "shield" };
@@ -1618,13 +1903,14 @@ const CATEGORY_ICON: Record<TaskCategory, IconName> = { Evacuation: "route", Com
 // household profile shows the work is done.
 function TaskAction({ task, compact = false }: { task: TaskState; compact?: boolean }) {
   const { setTaskDone, go } = useReadiness();
+  const { t } = useI18n();
   if (task.done) {
-    if (task.auto) return <span className="task-auto-done"><Icon name="check" size={14}/> {compact ? "Done" : "Done automatically"}</span>;
-    return <button type="button" className="text-button task-undo" onClick={() => setTaskDone(task.id, false)}>Undo</button>;
+    if (task.auto) return <span className="task-auto-done"><Icon name="check" size={14}/> {t(compact ? "Done" : "Done automatically")}</span>;
+    return <button type="button" className="text-button task-undo" onClick={() => setTaskDone(task.id, false)}>{t("Undo")}</button>;
   }
-  const label = task.page === "Preparedness Report" ? "Open report" : task.page ? `Go to ${task.page === "My Household" ? "household" : task.page.toLowerCase()}` : "";
+  const label = task.page === "Preparedness Report" ? t("Open report") : task.page ? t(`Go to ${task.page === "My Household" ? "household" : task.page.toLowerCase()}`) : "";
   return <div className="task-actions">
-    {task.link && <a className="btn btn-secondary" href={task.link.href} target="_blank" rel="noreferrer"><span>{task.link.label}</span><Icon name="external" size={14}/></a>}
+    {task.link && <a className="btn btn-secondary" href={task.link.href} target="_blank" rel="noreferrer"><span>{t(task.link.label)}</span><Icon name="external" size={14}/></a>}
     {task.auto
       ? task.page && <Button variant="secondary" onClick={() => go(task.page!)}>{label} <Icon name="arrow"/></Button>
       : <>{task.page && !compact && <Button variant="ghost" onClick={() => go(task.page!)}>{label}</Button>}<Button onClick={() => setTaskDone(task.id, true)}><Icon name="check" size={15}/> Mark done</Button></>}
@@ -1633,9 +1919,10 @@ function TaskAction({ task, compact = false }: { task: TaskState; compact?: bool
 
 /** Progress bar toward the next score band, with the band thresholds marked. */
 function BandMeter({ score }: { score: number }) {
-  return <div className="band-meter" role="img" aria-label={`Score ${score} of 100`}>
+  const { t } = useI18n();
+  return <div className="band-meter" role="img" aria-label={t("Score {n} of 100", { n: score })}>
     <div className="band-track"><i style={{ width: `${score}%` }}/>{BANDS.slice(1).map((b) => <span key={b.min} style={{ left: `${b.min}%` }} className={score >= b.min ? "reached" : ""}/>)}</div>
-    <div className="band-labels">{BANDS.map((b, i) => <small key={b.min} style={{ left: `${b.min}%` }} className={i === 0 ? "first" : ""}><span className="band-full">{b.label}</span><span className="band-short">{["Start", "Building", "Good", "Strong"][i]}</span></small>)}</div>
+    <div className="band-labels">{BANDS.map((b, i) => <small key={b.min} style={{ left: `${b.min}%` }} className={i === 0 ? "first" : ""}><span className="band-full">{t(b.label)}</span><span className="band-short">{t(["Start", "Building", "Good", "Strong"][i])}</span></small>)}</div>
   </div>;
 }
 
@@ -1650,11 +1937,12 @@ function useSeasonCountdown() {
     if (!history) return { state: "loading" as const };
     if (!season) return { state: "no-season" as const };
     return { state: "ok" as const, ...countdown(season) };
-  }, [profile.location.county, history, season]);
+  }, [profile.location.county, history, season, activeLocale]);
 }
 
 function countdown(season: FireSeason, now = new Date()) {
-  const range = `${MONTHS[season.start]}–${MONTHS[season.end]}`;
+  const month = (m: number) => new Date(2000, m, 1).toLocaleDateString(activeLocale, { month: "short" });
+  const range = `${month(season.start)}–${month(season.end)}`;
   if (inSeason(season, now.getMonth())) {
     const endYear = season.end < now.getMonth() ? now.getFullYear() + 1 : now.getFullYear();
     return { season, range, inSeason: true, readyBy: null as Date | null, days: Math.ceil((new Date(endYear, season.end + 1, 1).getTime() - now.getTime()) / 86_400_000) };
@@ -1683,14 +1971,15 @@ function useLocalFireStatus() {
 // Header badge: the live local fire status (it used to always say "MODERATE RISK").
 function LocalStatusBadge({ onClick }: { onClick: () => void }) {
   const s = useLocalFireStatus();
+  const { t, tn } = useI18n();
   const [tone, label, title] =
-    s.state === "near" ? ["orange", "FIRE NEARBY", `Fire detected ${Math.round(s.nearest!.miles)} mi ${s.direction} of home`]
-    : s.state === "watch" ? ["orange", "FIRE ACTIVITY", `${plural(s.nearby!, "fire detection")} within ${s.radius} mi`]
-    : s.state === "clear" ? ["green", "NO NEARBY FIRES", `No satellite fire detections within ${s.radius} mi in the last 24 hours`]
-    : s.state === "error" ? ["gray", "FIRE DATA OFFLINE", "Live fire detections are unavailable right now"]
-    : s.state === "no-location" ? ["gray", "SET LOCATION", "Set your location to see nearby fires"]
-    : ["gray", "CHECKING…", "Checking live fire detections"];
-  return <button type="button" className={`status-badge badge badge-${tone}`} onClick={onClick} title={title} aria-label={`Local fire status: ${title}. Open the wildfire risk map.`}><span className="status-dot"/>{label}</button>;
+    s.state === "near" ? ["orange", t("FIRE NEARBY"), t("Fire detected {miles} mi {dir} of home", { miles: Math.round(s.nearest!.miles), dir: t(s.direction) })]
+    : s.state === "watch" ? ["orange", t("FIRE ACTIVITY"), tn(s.nearby!, "{n} fire detection within {radius} mi", "{n} fire detections within {radius} mi", { radius: s.radius })]
+    : s.state === "clear" ? ["green", t("NO NEARBY FIRES"), t("No satellite fire detections within {radius} mi in the last 24 hours", { radius: s.radius })]
+    : s.state === "error" ? ["gray", t("FIRE DATA OFFLINE"), t("Live fire detections are unavailable right now")]
+    : s.state === "no-location" ? ["gray", t("SET LOCATION"), t("Set your location to see nearby fires")]
+    : ["gray", t("CHECKING…"), t("Checking live fire detections")];
+  return <button type="button" className={`status-badge badge badge-${tone}`} onClick={onClick} title={title} aria-label={t("Local fire status: {status}. Open the wildfire risk map.", { status: title })}><span className="status-dot"/>{label}</button>;
 }
 
 // ---- notifications ------------------------------------------------------------
@@ -1715,19 +2004,21 @@ function useNotices(): Notice[] {
   const { readiness } = useReadiness();
   const fire = useLocalFireStatus();
   const season = useSeasonCountdown();
+  const { t, tn } = useI18n();
   const prefs = profile.preferences;
   const out: Notice[] = [];
   if (prefs.fireAlerts && (fire.state === "near" || fire.state === "watch")) {
-    out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area", copy: `${plural(fire.nearby!, "satellite fire detection")} within ${fire.radius} mi; nearest ${Math.round(fire.nearest!.miles)} mi ${fire.direction}${fire.nearest!.f.nearest ? ` near ${fire.nearest!.f.nearest.name}` : ""}. Check official orders.` });
+    const near = fire.nearest!.f.nearest ? t(" near {place}", { place: fire.nearest!.f.nearest.name }) : "";
+    out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: t(fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area"), copy: tn(fire.nearby!, "{n} satellite fire detection within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", "{n} satellite fire detections within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", { radius: fire.radius, miles: Math.round(fire.nearest!.miles), dir: t(fire.direction), near }) });
   }
   if (prefs.seasonReminders && season.state === "ok") {
-    if (season.inSeason) out.push({ id: `season-on-${new Date().getFullYear()}-${season.season.start}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: "Fire season is under way", copy: `Most fires in your county start ${season.range}. Keep go-bags packed and vehicles fueled.` });
-    else if (season.days <= 60) out.push({ id: `season-${season.readyBy!.getFullYear()}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: `${season.days} days until fire season`, copy: `Aim to finish your top tasks by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}.` });
+    if (season.inSeason) out.push({ id: `season-on-${new Date().getFullYear()}-${season.season.start}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: t("Fire season is under way"), copy: t("Most fires in your county start {range}. Keep go-bags packed and vehicles fueled.", { range: season.range }) });
+    else if (season.days <= 60) out.push({ id: `season-${season.readyBy!.getFullYear()}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: tn(season.days, "{n} day until fire season", "{n} days until fire season"), copy: t("Aim to finish your top tasks by {date}.", { date: season.readyBy!.toLocaleDateString(activeLocale, { month: "long", day: "numeric" }) }) });
   }
-  if (prefs.planReminders) for (const t of readiness.next.slice(0, 2)) out.push({ id: `task-${t.id}`, tone: "action", icon: CATEGORY_ICON[t.category], page: "Preparedness Plan", title: t.title, copy: `${t.why} Worth +${scoreGain(readiness, t)} points.` });
+  if (prefs.planReminders) for (const task of readiness.next.slice(0, 2)) out.push({ id: `task-${task.id}`, tone: "action", icon: CATEGORY_ICON[task.category], page: "Preparedness Plan", title: t(task.title), copy: `${t(task.why)} ${t("Worth +{n} points.", { n: scoreGain(readiness, task) })}` });
   const h = profile.plan.history;
   const weekAgo = h.filter((x) => Date.parse(x.date) <= Date.now() - 7 * 86_400_000).pop();
-  if (weekAgo && readiness.score > weekAgo.score) out.push({ id: `progress-${readiness.score}`, tone: "info", icon: "chart", page: "Progress", title: "Your readiness is improving", copy: `Your score rose from ${weekAgo.score} to ${readiness.score} this week.` });
+  if (weekAgo && readiness.score > weekAgo.score) out.push({ id: `progress-${readiness.score}`, tone: "info", icon: "chart", page: "Progress", title: t("Your readiness is improving"), copy: t("Your score rose from {from} to {to} this week.", { from: weekAgo.score, to: readiness.score }) });
   return out;
 }
 
@@ -1735,7 +2026,8 @@ function NotificationBell({ open, onToggle, userKey }: { open: boolean; onToggle
   const notices = useNotices();
   const read = useReadIds(userKey);
   const unread = notices.filter((n) => !read.includes(n.id)).length;
-  return <button type="button" className={`icon-button notify ${open ? "is-open" : ""}`} aria-expanded={open} aria-label={`Notifications${unread ? `, ${unread} unread` : ""}`} onClick={onToggle}><Icon name="bell"/>{unread > 0 && <i className="notify-count">{unread > 9 ? "9+" : unread}</i>}</button>;
+  const { t } = useI18n();
+  return <button type="button" className={`icon-button notify ${open ? "is-open" : ""}`} aria-expanded={open} aria-label={unread ? t("Notifications, {n} unread", { n: unread }) : t("Notifications")} onClick={onToggle}><Icon name="bell"/>{unread > 0 && <i className="notify-count">{unread > 9 ? "9+" : unread}</i>}</button>;
 }
 
 // Closes a header panel on Escape or a click outside it.
@@ -1758,15 +2050,16 @@ function NotificationPanel({ onClose, userKey }: { onClose: () => void; userKey:
   const unread = notices.filter((n) => !read.includes(n.id));
   const markAll = () => readStore.set(userKey, [...read, ...notices.map((n) => n.id)]);
   const open = (n: Notice) => { readStore.set(userKey, [...read, n.id]); if (n.page) go(n.page); };
-  return <div className="notification-panel" ref={ref} role="dialog" aria-label="Notifications">
-    <div className="panel-head"><div><b>Notifications</b><span>{unread.length ? `${unread.length} new` : "You're all caught up"}</span></div><div className="panel-head-actions">{unread.length > 0 && <button type="button" className="text-button" onClick={markAll}>Mark all read</button>}<button type="button" onClick={onClose} aria-label="Close notifications"><Icon name="close"/></button></div></div>
-    {notices.length === 0 ? <div className="panel-empty"><Icon name="check"/><b>Nothing needs your attention</b><span>Turn on reminders in Settings to get plan and fire-season nudges.</span></div>
+  const { t } = useI18n();
+  return <div className="notification-panel" ref={ref} role="dialog" aria-label={t("Notifications")}>
+    <div className="panel-head"><div><b>{t("Notifications")}</b><span>{unread.length ? t("{n} new", { n: unread.length }) : t("You're all caught up")}</span></div><div className="panel-head-actions">{unread.length > 0 && <button type="button" className="text-button" onClick={markAll}>{t("Mark all read")}</button>}<button type="button" onClick={onClose} aria-label={t("Close notifications")}><Icon name="close"/></button></div></div>
+    {notices.length === 0 ? <div className="panel-empty"><Icon name="check"/><b>{t("Nothing needs your attention")}</b><span>{t("Turn on reminders in Settings to get plan and fire-season nudges.")}</span></div>
       : notices.map((n) => <button type="button" className={`notification ${read.includes(n.id) ? "is-read" : ""}`} key={n.id} onClick={() => open(n)}>
         <span className={`notification-icon ${n.tone}`}><Icon name={n.icon}/></span>
-        <div><small>{n.tone === "critical" ? "FIRE ACTIVITY" : n.tone === "action" ? "ACTION" : "UPDATE"}</small><b>{n.title}</b><p>{n.copy}</p></div>
-        {!read.includes(n.id) && <i className="unread-dot" aria-label="Unread"/>}
+        <div><small>{t(n.tone === "critical" ? "FIRE ACTIVITY" : n.tone === "action" ? "ACTION" : "UPDATE")}</small><b>{n.title}</b><p>{n.copy}</p></div>
+        {!read.includes(n.id) && <i className="unread-dot" aria-label={t("Unread")}/>}
       </button>)}
-    <button type="button" className="panel-foot text-button" onClick={() => go("Settings")}>Notification settings</button>
+    <button type="button" className="panel-foot text-button" onClick={() => go("Settings")}>{t("Notification settings")}</button>
   </div>;
 }
 
@@ -1776,18 +2069,19 @@ function HelpPanel({ onClose }: { onClose: () => void }) {
   const steps: [string, string, string][] = [
     ["My Household", "Add your household", "People, pets, vehicles, contacts, and supplies."],
     ["Evacuation", "Plan two ways out", "Save destinations and routes; print a route sheet."],
-    ["Preparedness Plan", "Work through your plan", "Tasks ranked by impact; many complete automatically."],
-    ["Preparedness Report", "Print your report", "A one-stop plan for your go-bag and fridge."],
+    ["Preparedness Plan", "Work through your To do", "Five improvement paths, ranked for your household."],
+    ["Preparedness Report", "Print your plan", "The Plan tab is a one-page sheet for your go-bag and fridge."],
   ];
-  return <div className="notification-panel help-panel" ref={ref} role="dialog" aria-label="Help">
-    <div className="panel-head"><div><b>Help</b><span>Getting the most from ReadyCA</span></div><button type="button" onClick={onClose} aria-label="Close help"><Icon name="close"/></button></div>
-    <ol className="help-steps">{steps.map(([page, title, copy], i) => <li key={page}><button type="button" onClick={() => go(page)}><span className="help-num">{i + 1}</span><div><b>{title}</b><small>{copy}</small></div><Icon name="chevron" size={14}/></button></li>)}</ol>
+  const { t } = useI18n();
+  return <div className="notification-panel help-panel" ref={ref} role="dialog" aria-label={t("Help")}>
+    <div className="panel-head"><div><b>{t("Help")}</b><span>{t("Getting the most from ReadyCA")}</span></div><button type="button" onClick={onClose} aria-label={t("Close help")}><Icon name="close"/></button></div>
+    <ol className="help-steps">{steps.map(([page, title, copy], i) => <li key={page}><button type="button" onClick={() => go(page)}><span className="help-num">{i + 1}</span><div><b>{t(title)}</b><small>{t(copy)}</small></div><Icon name="chevron" size={14}/></button></li>)}</ol>
     <div className="help-links">
-      <button type="button" className="text-button" onClick={() => go("AI Readiness Advisor")}><Icon name="spark" size={14}/> Ask the Readiness Advisor</button>
-      <button type="button" className="text-button" onClick={() => go("Sources & Evidence")}><Icon name="book" size={14}/> Where our guidance comes from</button>
-      <button type="button" className="text-button" onClick={() => go("Settings")}><Icon name="settings" size={14}/> Text size and accessibility</button>
+      <button type="button" className="text-button" onClick={() => go("AI Readiness Advisor")}><Icon name="spark" size={14}/> {t("Ask the Readiness Advisor")}</button>
+      <button type="button" className="text-button" onClick={() => go("Settings#sources")}><Icon name="book" size={14}/> {t("Where our guidance comes from")}</button>
+      <button type="button" className="text-button" onClick={() => go("Settings")}><Icon name="settings" size={14}/> {t("Language, text size, and accessibility")}</button>
     </div>
-    <div className="help-emergency"><Icon name="shield" size={16}/><span><b>In an emergency, call 911.</b> ReadyCA isn't an alert system. <a href="https://calalerts.org/" target="_blank" rel="noreferrer">Sign up for county alerts</a>.</span></div>
+    <div className="help-emergency"><Icon name="shield" size={16}/><span><b>{t("In an emergency, call 911.")}</b> {t("ReadyCA isn't an alert system.")} <a href="https://calalerts.org/" target="_blank" rel="noreferrer">{t("Sign up for county alerts")}</a>.</span></div>
   </div>;
 }
 
@@ -1797,6 +2091,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
   const user = useCurrentUser();
   const { profile } = useHousehold();
   const { readiness, score, go } = useReadiness();
+  const { t, tn, time, rich } = useI18n();
   const fire = useLocalFireStatus();
   const season = useSeasonCountdown();
   const plans = savedEvacPlans(profile.evacuation);
@@ -1806,77 +2101,78 @@ function Dashboard({ openScore }: { openScore: () => void }) {
   const monthAgo = profile.plan.history.filter((h) => Date.parse(h.date) <= Date.now() - 30 * 86_400_000).pop();
   const delta = monthAgo ? readiness.score - monthAgo.score : null;
   const top = readiness.next.slice(0, 4);
-  const topGain = readiness.next.slice(0, 3).reduce((s, t) => s + scoreGain(readiness, t), 0);
+  const topGain = readiness.next.slice(0, 3).reduce((s, task) => s + scoreGain(readiness, task), 0);
   const supplies = ALL_RESOURCES.filter((r) => profile.resources[r.name]?.status === "ready").length;
+  const longDate = (d: Date) => d.toLocaleDateString(activeLocale, { month: "long", day: "numeric" });
 
   const fireTile = fire.state === "near" || fire.state === "watch"
-    ? { tone: "alert", title: fire.state === "near" ? `Fire ${Math.round(fire.nearest!.miles)} mi ${fire.direction}` : `${plural(fire.nearby!, "fire detection")} nearby`, copy: `Within ${fire.radius} mi of home in the last 24 hours. Check official orders.` }
-    : fire.state === "clear" ? { tone: "ok", title: `No fires within ${fire.radius} mi`, copy: fire.nearest ? `Nearest detection ${Math.round(fire.nearest.miles)} mi ${fire.direction}. Updated ${timeAgo(fire.retrievedAt!)}.` : "No satellite detections in California today." }
-    : fire.state === "error" ? { tone: "muted", title: "Fire data unavailable", copy: "Live detections couldn't be loaded. Check official sources." }
-    : fire.state === "no-location" ? { tone: "muted", title: "Set your location", copy: "See live fire detections near your home." }
-    : { tone: "muted", title: "Checking for fires…", copy: "Loading live NASA satellite detections." };
+    ? { tone: "alert", title: fire.state === "near" ? t("Fire {miles} mi {dir}", { miles: Math.round(fire.nearest!.miles), dir: t(fire.direction) }) : tn(fire.nearby!, "{n} fire detection nearby", "{n} fire detections nearby"), copy: t("Within {radius} mi of home in the last 24 hours. Check official orders.", { radius: fire.radius }) }
+    : fire.state === "clear" ? { tone: "ok", title: t("No fires within {radius} mi", { radius: fire.radius }), copy: fire.nearest ? t("Nearest detection {miles} mi {dir}. Updated {ago}.", { miles: Math.round(fire.nearest.miles), dir: t(fire.direction), ago: timeAgo(fire.retrievedAt!, t) }) : t("No satellite detections in California today.") }
+    : fire.state === "error" ? { tone: "muted", title: t("Fire data unavailable"), copy: t("Live detections couldn't be loaded. Check official sources.") }
+    : fire.state === "no-location" ? { tone: "muted", title: t("Set your location"), copy: t("See live fire detections near your home.") }
+    : { tone: "muted", title: t("Checking for fires…"), copy: t("Loading live NASA satellite detections.") };
   const seasonTile = season.state !== "ok"
-    ? { tone: "muted", title: season.state === "loading" ? "Loading fire season…" : season.state === "no-location" ? "Fire season" : "Fires can start any month", copy: season.state === "no-location" ? "Set your county to see when fires usually start." : season.state === "loading" ? "Reading your county's fire history." : "Too few recorded fires to show a season. Stay ready year-round." }
-    : season.inSeason ? { tone: "alert", title: "Fire season is under way", copy: `Most fires here start ${season.range}. About ${season.days} days remain.` }
-    : { tone: season.days <= 60 ? "alert" : "ok", title: `${season.days} days until fire season`, copy: `Be ready by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}. Most fires here start ${season.range}.` };
+    ? { tone: "muted", title: t(season.state === "loading" ? "Loading fire season…" : season.state === "no-location" ? "Fire season" : "Fires can start any month"), copy: t(season.state === "no-location" ? "Set your county to see when fires usually start." : season.state === "loading" ? "Reading your county's fire history." : "Too few recorded fires to show a season. Stay ready year-round.") }
+    : season.inSeason ? { tone: "alert", title: t("Fire season is under way"), copy: tn(season.days, "Most fires here start {range}. About {n} day remains.", "Most fires here start {range}. About {n} days remain.", { range: season.range }) }
+    : { tone: season.days <= 60 ? "alert" : "ok", title: tn(season.days, "{n} day until fire season", "{n} days until fire season"), copy: t("Be ready by {date}. Most fires here start {range}.", { date: longDate(season.readyBy!), range: season.range }) };
   const planTile = plans.length
-    ? { tone: "ok", title: plural(plans.length, "evacuation plan") + " saved", copy: `${plans[0].primary!.miles} mi to ${plans[0].destination!.label.split(",")[0]}${plans[0].backup ? ", with a backup route" : ""}.` }
-    : { tone: "alert", title: "No evacuation plan saved", copy: "Plan two ways out before you need them." };
+    ? { tone: "ok", title: tn(plans.length, "{n} evacuation plan saved", "{n} evacuation plans saved"), copy: t(plans[0].backup ? "{miles} mi to {place}, with a backup route." : "{miles} mi to {place}.", { miles: plans[0].primary!.miles, place: plans[0].destination!.label.split(",")[0] }) }
+    : { tone: "alert", title: t("No evacuation plan saved"), copy: t("Plan two ways out before you need them.") };
 
   return <div className="dashboard dash-v2">
     <section className="welcome">
-      <div><div className="eyebrow">{now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
-        <h1>{greetingFor(now)}, {user.firstName}.</h1>
-        <p>{readiness.next.length ? <>Your household is <b>{readiness.score}% ready</b>. {top.length >= 3 ? `Your next three tasks would add about ${topGain} points.` : `${plural(readiness.next.length, "task")} left.`}</> : "Every task in your plan is done. Review it before each fire season."}</p></div>
-      <div className="welcome-actions"><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{countyLabel(profile) || "Set your location"}</Button><Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
+      <div><div className="eyebrow">{now.toLocaleDateString(activeLocale, { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
+        <h1>{t("{greeting}, {name}.", { greeting: t(greetingFor(now)), name: user.signedIn ? user.firstName : t("Guest") })}</h1>
+        <p>{readiness.next.length ? <>{rich("Your household is {ready}.", { ready: <b>{t("{n}% ready", { n: readiness.score })}</b> })} {top.length >= 3 ? t("Your next three tasks would add about {n} points.", { n: topGain }) : tn(readiness.next.length, "{n} task left.", "{n} tasks left.")}</> : t("Every task in your plan is done. Review it before each fire season.")}</p></div>
+      <div className="welcome-actions"><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{countyLabel(profile) || t("Set your location")}</Button><Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
     </section>
 
     <div className="status-tiles">
-      {[["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"]].map(([icon, kicker, t, page]) => {
-        const tile = t as { tone: string; title: string; copy: string };
-        return <button type="button" key={kicker as string} className={`card status-tile tone-${tile.tone}`} onClick={() => go(page as string)}>
-          <span className="status-tile-icon"><Icon name={icon as IconName}/></span>
-          <div><small>{kicker as string}</small><b>{tile.title}</b><span>{tile.copy}</span></div><Icon name="chevron" size={14}/>
-        </button>;
-      })}
+      {([["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"]] as [IconName, string, { tone: string; title: string; copy: string }, string][]).map(([icon, kicker, tile, page]) =>
+        <button type="button" key={kicker} className={`card status-tile tone-${tile.tone}`} onClick={() => go(page)}>
+          <span className="status-tile-icon"><Icon name={icon}/></span>
+          <div><small>{t(kicker)}</small><b>{tile.title}</b><span>{tile.copy}</span></div><Icon name="chevron" size={14}/>
+        </button>)}
     </div>
 
     <div className="dash-grid">
       <section className="card readiness-card v2">
-        <div className="card-heading"><div><span className="kicker">HOUSEHOLD READINESS</span><h2>Your readiness score</h2></div><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge></div>
+        <div className="card-heading"><div><span className="kicker">{t("HOUSEHOLD READINESS")}</span><h2>{t("Your readiness score")}</h2></div><Badge tone={readiness.band.tone}>{t(readiness.band.label).toUpperCase()}</Badge></div>
         <div className="readiness-main"><ScoreRing score={score}/><div className="readiness-copy">
           <div className="score-large">{score}<span>/ 100</span></div>
-          <p>{readiness.doneCount} of {readiness.applicable.length} tasks done{readiness.band.next ? ` · ${readiness.band.next - readiness.score} points to ${BANDS.find((b) => b.min === readiness.band.next)!.label.toLowerCase()}` : ""}.</p>
-          {delta != null && <span className={`score-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`}><Icon name="chart" size={14}/> {delta > 0 ? `+${delta}` : delta} in the last 30 days</span>}
+          <p>{t(readiness.band.meaning)} {readiness.nextLevel?.tasks.length
+            ? tn(readiness.nextLevel.tasks.length, "{done} of {total} tasks done; {n} more task to reach {level}.", "{done} of {total} tasks done; {n} more tasks to reach {level}.", { done: readiness.doneCount, total: readiness.applicable.length, level: t(readiness.nextLevel.label).toLowerCase() })
+            : t("{done} of {total} tasks done.", { done: readiness.doneCount, total: readiness.applicable.length })}</p>
+          {delta != null && <span className={`score-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`}><Icon name="chart" size={14}/> {t("{delta} in the last 30 days", { delta: delta > 0 ? `+${delta}` : delta })}</span>}
         </div></div>
-        <div className="mini-categories">{readiness.categories.map((c) => <div key={c.category} title={`${c.category}: ${c.done} of ${c.total} tasks`}><span><Icon name={CATEGORY_ICON[c.category]} size={13}/>{c.category}</span><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><b>{c.pct}%</b></div>)}</div>
+        <div className="mini-categories">{readiness.categories.map((c) => <div key={c.category} title={t("{category}: {done} of {total} tasks", { category: t(c.category), done: c.done, total: c.total })}><span><Icon name={CATEGORY_ICON[c.category]} size={13}/>{t(c.category)}</span><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><b>{c.pct}%</b></div>)}</div>
         <div className="readiness-actions"><Button variant="secondary" onClick={openScore}>How is this calculated?</Button><Button variant="ghost" onClick={() => go("Progress")}>Track progress <Icon name="arrow"/></Button></div>
       </section>
 
       <section className="card next-card">
-        <div className="card-heading"><div><span className="kicker">YOUR NEXT STEPS</span><h2>{top.length ? "Highest-impact tasks" : "You're all set"}</h2></div>{top.length > 0 && <span className="number-chip">+{100 - readiness.score} pts available</span>}</div>
-        {top.length ? <ul className="next-list">{top.map((t) => <li key={t.id}>
-          <span className="next-icon"><Icon name={CATEGORY_ICON[t.category]}/></span>
-          <div className="next-text"><b>{t.title}</b><small>{t.category} · {t.time} · {t.auto ? "Updates automatically" : "You confirm"}</small></div>
-          <strong>+{scoreGain(readiness, t)}</strong>
-          <TaskAction task={t} compact/>
-        </li>)}</ul> : <p className="next-empty"><Icon name="check"/> Every task in your plan is complete. Review your plan before fire season and after any household change.</p>}
-        <Button variant="ghost" onClick={() => go("Preparedness Plan")}>See full plan ({readiness.next.length} to do) <Icon name="arrow"/></Button>
+        <div className="card-heading"><div><span className="kicker">{t("YOUR NEXT STEPS")}</span><h2>{t(top.length ? "Highest-impact tasks" : "You're all set")}</h2></div>{top.length > 0 && <span className="number-chip">{t("{n} to do", { n: readiness.next.length })}</span>}</div>
+        {top.length ? <ul className="next-list">{top.map((task) => <li key={task.id}>
+          <span className="next-icon"><Icon name={CATEGORY_ICON[task.category]}/></span>
+          <div className="next-text"><b>{t(task.title)}</b><small>{t(task.category)} · {time(task.time)} · {t(task.auto ? "Updates automatically" : "You confirm")}</small></div>
+          <strong>+{scoreGain(readiness, task)}</strong>
+          <TaskAction task={task} compact/>
+        </li>)}</ul> : <p className="next-empty"><Icon name="check"/> {t("Every task in your plan is complete. Review your plan before fire season and after any household change.")}</p>}
+        <Button variant="ghost" onClick={() => go("Preparedness Plan")}>{t("See full plan ({n} to do)", { n: readiness.next.length })} <Icon name="arrow"/></Button>
       </section>
     </div>
 
     <div className="lower-grid">
       <LocalOverview go={go}/>
       <section className="card household-card">
-        <div className="card-heading"><div><span className="kicker">HOUSEHOLD SNAPSHOT</span><h2>Who and what's ready</h2></div><span className="updated">Profile {a.completeness}% complete</span></div>
+        <div className="card-heading"><div><span className="kicker">{t("HOUSEHOLD SNAPSHOT")}</span><h2>{t("Who and what's ready")}</h2></div><span className="updated">{t("Profile {n}% complete", { n: a.completeness })}</span></div>
         {([
-          ["users", "People ready", `${[profile.owner, ...profile.members].filter((m) => m.planReady).length} of ${a.peopleCount}`, a.people === 100],
-          ["pet", "Pets ready", profile.pets.length ? `${profile.pets.filter((p) => petScore(p) === 100).length} of ${profile.pets.length}` : "No pets", a.pets === 100],
-          ["car", "Seats for everyone", profile.vehicles.length ? `${a.seats} for ${a.seatsNeeded}` : "No vehicle", profile.vehicles.length > 0 && a.seats >= a.seatsNeeded],
-          ["phone", "Out-of-area contact", profile.contacts.some((c) => c.kind === "Out-of-area contact") ? "Added" : "Missing", profile.contacts.some((c) => c.kind === "Out-of-area contact")],
-          ["box", "Supplies ready", `${supplies} of ${ALL_RESOURCES.length}`, supplies >= ALL_RESOURCES.length * 0.75],
+          ["users", "People ready", t("{done} of {total}", { done: [profile.owner, ...profile.members].filter((m) => m.planReady).length, total: a.peopleCount }), a.people === 100],
+          ["pet", "Pets ready", profile.pets.length ? t("{done} of {total}", { done: profile.pets.filter((p) => petScore(p) === 100).length, total: profile.pets.length }) : t("No pets"), a.pets === 100],
+          ["car", "Seats for everyone", profile.vehicles.length ? t("{seats} for {needed}", { seats: a.seats, needed: a.seatsNeeded }) : t("No vehicle"), profile.vehicles.length > 0 && a.seats >= a.seatsNeeded],
+          ["phone", "Out-of-area contact", t(profile.contacts.some((c) => c.kind === "Out-of-area contact") ? "Added" : "Missing"), profile.contacts.some((c) => c.kind === "Out-of-area contact")],
+          ["box", "Supplies ready", t("{done} of {total}", { done: supplies, total: ALL_RESOURCES.length }), supplies >= ALL_RESOURCES.length * 0.75],
         ] as [IconName, string, string, boolean][]).map(([icon, label, value, ok]) => <button type="button" className="snapshot-row" key={label} onClick={() => go("My Household")}>
-          <span className={`snapshot-icon ${ok ? "ok" : "todo"}`}><Icon name={icon} size={16}/></span><span>{label}</span><b className={ok ? "" : "warn-text"}>{value}</b><Icon name="chevron" size={13}/>
+          <span className={`snapshot-icon ${ok ? "ok" : "todo"}`}><Icon name={icon} size={16}/></span><span>{t(label)}</span><b className={ok ? "" : "warn-text"}>{value}</b><Icon name="chevron" size={13}/>
         </button>)}
         <Button variant="ghost" onClick={() => go("My Household")}>Manage household <Icon name="arrow"/></Button>
       </section>
@@ -1886,74 +2182,118 @@ function Dashboard({ openScore }: { openScore: () => void }) {
 
 function ScoreModal({ close }: { close: () => void }) {
   const { readiness, score } = useReadiness();
+  const { t, tn, time } = useI18n();
   const [weights, setWeights] = useState(false);
-  const earned = readiness.applicable.filter((t) => t.done).reduce((s, t) => s + t.points, 0);
-  const total = readiness.applicable.reduce((s, t) => s + t.points, 0);
+  const earned = readiness.applicable.filter((task) => task.done).reduce((s, task) => s + task.points, 0);
+  const total = readiness.applicable.reduce((s, task) => s + task.points, 0);
   const skipped = readiness.tasks.length - readiness.applicable.length;
   useEffect(() => { const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); }; document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key); }, [close]);
-  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div className="modal" role="dialog" aria-modal="true" aria-label="How your readiness score is calculated">
-    <div className="modal-head"><div><span className="kicker">TRANSPARENT SCORING</span><h2>How your readiness score is calculated</h2><p>Your score is the share of preparedness points you've earned: <b>{earned} of {total}</b>.</p></div><button className="icon-button" onClick={close} aria-label="Close"><Icon name="close"/></button></div>
-    <div className="score-summary"><ScoreRing score={score} compact/><div><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge><b>{readiness.doneCount} of {readiness.applicable.length} tasks done</b><p>{readiness.categories.length ? `Strongest: ${[...readiness.categories].sort((a, b) => b.pct - a.pct)[0].category.toLowerCase()}. Biggest opportunity: ${[...readiness.categories].sort((a, b) => (b.points - b.earned) - (a.points - a.earned))[0].category.toLowerCase()}.` : ""}</p></div></div>
-    <div className="rule-note"><Icon name="shield"/><div><b>Rules-based, not a black box</b><span>Each task has a fixed weight. Most update automatically from your household profile; the rest you confirm in your plan.{skipped ? ` ${plural(skipped, "task")} that don't apply to your household ${skipped === 1 ? "isn't" : "aren't"} counted.` : ""}</span></div></div>
-    <div className="score-breakdown">{readiness.categories.map((c) => <div className="score-row" key={c.category}><div><b>{c.category}</b><span>{c.earned} / {c.points} pts</span></div><div className="progress"><i style={{ width: `${c.pct}%` }}/></div></div>)}</div>
-    <button className="accordion" onClick={() => setWeights(!weights)} aria-expanded={weights}><span>How are these weights determined?</span><Icon name="chevron"/></button>
-    {weights && <div className="accordion-copy">Weights follow CAL FIRE "Ready, Set, Go!", Cal OES, FEMA, and Ready.gov guidance. Actions that most directly speed a safe evacuation (a saved plan with two routes, alerts, contacts) weigh more than helpful extras. The score is never adjusted by hand.</div>}
-    {readiness.next.length > 0 && <div className="modal-recs"><h3>The fastest ways to improve your score</h3>{readiness.next.slice(0, 3).map((t) => <div className="modal-rec" key={t.id}><div><b>{t.title}</b><span>{t.time} · {t.category} · {t.source}</span></div><strong>+{scoreGain(readiness, t)}</strong><TaskAction task={t} compact/></div>)}</div>}
+  const strongest = [...readiness.categories].sort((a, b) => b.pct - a.pct)[0];
+  const opportunity = [...readiness.categories].sort((a, b) => (b.points - b.earned) - (a.points - a.earned))[0];
+  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div className="modal" role="dialog" aria-modal="true" aria-label={t("How your readiness score is calculated")}>
+    <div className="modal-head"><div><span className="kicker">{t("TRANSPARENT SCORING")}</span><h2>{t("How your readiness score is calculated")}</h2><p>{t("Your score is the share of preparedness points you've earned:")} <b>{t("{done} of {total}", { done: earned, total })}</b>.</p></div><button className="icon-button" onClick={close} aria-label={t("Close")}><Icon name="close"/></button></div>
+    <div className="score-summary"><ScoreRing score={score} compact/><div><Badge tone={readiness.band.tone}>{t(readiness.band.label).toUpperCase()}</Badge><b>{t("{done} of {total} tasks done", { done: readiness.doneCount, total: readiness.applicable.length })}</b><p>{strongest ? t("Strongest: {a}. Biggest opportunity: {b}.", { a: t(strongest.category).toLowerCase(), b: t(opportunity.category).toLowerCase() }) : ""}</p></div></div>
+    <div className="rule-note"><Icon name="shield"/><div><b>{t("Rules-based, not a black box")}</b><span>{t("Each task has a fixed weight. Most update automatically from your household profile; the rest you confirm in your plan.")}{skipped ? ` ${tn(skipped, "{n} task that doesn't apply to your household isn't counted.", "{n} tasks that don't apply to your household aren't counted.")}` : ""}</span></div></div>
+    <div className="score-breakdown">{readiness.categories.map((c) => <div className="score-row" key={c.category}><div><b>{t(c.category)}</b><span>{t("{earned} / {points} pts", { earned: c.earned, points: c.points })}</span></div><div className="progress"><i style={{ width: `${c.pct}%` }}/></div></div>)}</div>
+    <button className="accordion" onClick={() => setWeights(!weights)} aria-expanded={weights}><span>{t("How are these weights determined?")}</span><Icon name="chevron"/></button>
+    {weights && <div className="accordion-copy">{t("Weights follow CAL FIRE \"Ready, Set, Go!\", Cal OES, FEMA, and Ready.gov guidance. Actions that most directly speed a safe evacuation (a saved plan with two routes, alerts, contacts) weigh more than helpful extras. The score is never adjusted by hand.")}</div>}
+    {readiness.next.length > 0 && <div className="modal-recs"><h3>{t("The fastest ways to improve your score")}</h3>{readiness.next.slice(0, 3).map((task) => <div className="modal-rec" key={task.id}><div><b>{t(task.title)}</b><span>{time(task.time)} · {t(task.category)} · {task.source}</span></div><strong>+{scoreGain(readiness, task)}</strong><TaskAction task={task} compact/></div>)}</div>}
   </div></div>;
 }
 
-// ---- preparedness plan --------------------------------------------------------------
+// The Preparedness Plan has two parts:
+//   To do — five improvement paths ranked for this household (lib/paths.ts), each with
+//           personalized reasons and its tasks.
+//   Plan  — the household's emergency plan itself (formerly the Preparedness Report).
+function PreparednessPlan({ score: shownScore }: { score: number }) {
+  const { readiness, score, planTab, setPlanTab } = useReadiness();
+  const { profile } = useHousehold();
+  const { t, tn, effort, rich } = useI18n();
+  const paths = useMemo(() => improvementPaths(profile, readiness), [profile, readiness]);
+  const [open, setOpen] = useState<Set<string>>(() => new Set(paths.filter((p) => p.recommended).map((p) => p.id)));
+  const [showDone, setShowDone] = useState(false);
+  const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const notApplicable = readiness.tasks.filter((task) => !task.applicable);
+  const nextLevel = readiness.nextLevel;
+  const level = nextLevel ? t(nextLevel.label).toLowerCase() : "";
+  const levelIds = new Set(nextLevel?.tasks.map((x) => x.id) ?? []);
+  const tabs: [PlanTab, string, IconName, string][] = [
+    ["todo", t("To do"), "check", readiness.next.length ? t("{n} open", { n: readiness.next.length }) : t("All done")],
+    ["plan", t("Plan"), "file", t("Your household's emergency plan")],
+  ];
 
-function PreparednessPlan() {
-  const { readiness, score, setTaskDone } = useReadiness();
-  const [view, setView] = useState<"todo" | "done" | "all">("todo");
-  const [category, setCategory] = useState<TaskCategory | "All">("All");
-  const visible = readiness.applicable.filter((t) => (view === "all" || (view === "done") === t.done) && (category === "All" || t.category === category));
-  const groups = TASK_CATEGORIES.map((c) => ({ c, tasks: visible.filter((t) => t.category === c).sort((a, b) => Number(a.done) - Number(b.done) || b.points - a.points) })).filter((g) => g.tasks.length);
-  const upNext = readiness.next.slice(0, 3);
-  const notApplicable = readiness.tasks.filter((t) => !t.applicable);
   return <div className="plan-page">
-    <PageTitle kicker="YOUR ACTION PLAN" title="Preparedness Plan" copy="Every task that makes your household safer in a wildfire, ranked by impact. Many check themselves off as you complete your household profile."/>
-
-    <section className="card plan-summary">
-      <ScoreRing score={score} compact/>
-      <div className="plan-summary-text">
-        <div className="plan-summary-head"><b>{readiness.score} / 100</b><Badge tone={readiness.band.tone}>{readiness.band.label.toUpperCase()}</Badge></div>
-        <p>{readiness.doneCount} of {readiness.applicable.length} tasks done · <b>{100 - readiness.score} points</b> still available{readiness.band.next ? ` · ${readiness.band.next - readiness.score} to the next level` : ""}</p>
-        <BandMeter score={readiness.score}/>
-      </div>
-      <ul className="plan-legend"><li><span className="task-kind auto"><Icon name="spark" size={12}/></span>Updates from your profile</li><li><span className="task-kind manual"><Icon name="check" size={12}/></span>You confirm when done</li></ul>
-    </section>
-
-    {view === "todo" && category === "All" && upNext.length > 0 && <section className="up-next">
-      <h2>Up next</h2>
-      <div className="up-next-grid">{upNext.map((t) => <article className="card up-next-card" key={t.id}>
-        <div className="up-next-top"><span className="next-icon"><Icon name={CATEGORY_ICON[t.category]}/></span><span className="point-label">+{scoreGain(readiness, t)} POINTS</span></div>
-        <h3>{t.title}</h3><p>{t.why}</p>
-        <div className="meta"><span><Icon name="clock" size={14}/>{t.time}</span><span>{t.category}</span><span>{t.source}</span></div>
-        <TaskAction task={t}/>
-      </article>)}</div>
-    </section>}
-
-    <div className="plan-filters">
-      <div className="segmented" role="tablist" aria-label="Task status">{([["todo", `To do (${readiness.next.length})`], ["done", `Done (${readiness.doneCount})`], ["all", `All (${readiness.applicable.length})`]] as const).map(([v, label]) => <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{label}</button>)}</div>
-      <div className="chip-row" role="group" aria-label="Filter by category">{(["All", ...readiness.categories.map((c) => c.category)] as (TaskCategory | "All")[]).map((c) => <button key={c} className={`chip ${category === c ? "active" : ""}`} aria-pressed={category === c} onClick={() => setCategory(c)}>{c !== "All" && <Icon name={CATEGORY_ICON[c]} size={13}/>}{c}</button>)}</div>
+    <PageTitle kicker="YOUR ACTION PLAN" title="Preparedness Plan" copy="What to improve next, and the plan your household will follow in a wildfire."/>
+    <div className="plan-tabs" role="tablist" aria-label={t("Preparedness Plan")}>
+      {tabs.map(([id, label, icon, sub]) => <button key={id} type="button" role="tab" id={`plan-tab-${id}`} aria-selected={planTab === id} aria-controls={`plan-panel-${id}`} className={planTab === id ? "active" : ""} onClick={() => setPlanTab(id)}>
+        <span className="plan-tab-icon"><Icon name={icon} size={17}/></span><span><b>{label}</b><small>{sub}</small></span>
+      </button>)}
     </div>
 
-    {groups.length === 0 ? <div className="card plan-empty"><Icon name="check"/><b>{view === "todo" ? "Nothing left to do here" : "No completed tasks here yet"}</b><span>{view === "todo" ? "Every task in this view is done. Nice work." : "Tasks you finish will appear here with the date you finished them."}</span></div>
-      : groups.map(({ c, tasks }) => { const cat = readiness.categories.find((x) => x.category === c)!; return <section className="plan-group" key={c}>
-        <header><span className="next-icon"><Icon name={CATEGORY_ICON[c]}/></span><h2>{c}</h2><span className="plan-group-count">{cat.done} of {cat.total} done</span><div className="progress"><i style={{ width: `${cat.pct}%` }}/></div></header>
-        {tasks.map((t) => <article className={`card plan-task ${t.done ? "is-done" : ""}`} key={t.id}>
-          {t.auto ? <span className={`task-check auto ${t.done ? "checked" : ""}`} title={t.done ? "Done: detected from your household profile" : "Completes automatically from your household profile"}>{t.done ? <Icon name="check" size={15}/> : <Icon name="spark" size={13}/>}</span>
-            : <button type="button" role="checkbox" aria-checked={t.done} aria-label={`${t.done ? "Mark not done" : "Mark done"}: ${t.title}`} className={`task-check manual ${t.done ? "checked" : ""}`} onClick={() => setTaskDone(t.id, !t.done)}>{t.done && <Icon name="check" size={15}/>}</button>}
-          <div className="task-body"><h3>{t.title}</h3><p>{t.why}</p>
-            <div className="meta"><span className="task-points">+{scoreGain(readiness, t)} pts</span><span><Icon name="clock" size={13}/>{t.time}</span><span>{t.source}</span><span className={`task-kind-label ${t.auto ? "auto" : "manual"}`}>{t.auto ? "Automatic" : "You confirm"}</span>{t.done && t.doneAt && <span className="task-done-date"><Icon name="check" size={13}/>Done {formatDate(t.doneAt)}</span>}</div>
-          </div>
-          <TaskAction task={t}/>
-        </article>)}
-      </section>; })}
-    {notApplicable.length > 0 && <p className="plan-na">Not counted for your household: {notApplicable.map((t) => t.title.toLowerCase()).join("; ")}.</p>}
+    {planTab === "plan" ? <div role="tabpanel" id="plan-panel-plan" aria-labelledby="plan-tab-plan"><Report score={shownScore} embedded/></div> : <div role="tabpanel" id="plan-panel-todo" aria-labelledby="plan-tab-todo">
+      <section className="card plan-summary">
+        <ScoreRing score={score} compact/>
+        <div className="plan-summary-text">
+          <div className="plan-summary-head"><b>{t(readiness.band.label)}</b><span className="level-chip">{t("Level {n} of {total}", { n: readiness.band.level, total: BANDS.length })}</span></div>
+          <p className="plan-summary-meaning">{t(readiness.band.meaning)}</p>
+          <ul className="plan-summary-facts">
+            <li><Icon name="check" size={14}/><span><b>{t("{done} of {total} tasks done", { done: readiness.doneCount, total: readiness.applicable.length })}</b>{readiness.next.length ? t(", {n} to go", { n: readiness.next.length }) : ""}</span></li>
+            {nextLevel && nextLevel.tasks.length > 0 && <li><Icon name="arrow" size={14}/><span>{rich("Finish {count} ({effort}) to reach {level}.", { count: <b>{tn(nextLevel.tasks.length, "{n} more task", "{n} more tasks")}</b>, effort: effort(nextLevel.minutes), level: <b>{level}</b> })} {t("They're tagged below.")}</span></li>}
+          </ul>
+          <BandMeter score={readiness.score}/>
+        </div>
+        <ul className="plan-legend"><li><span className="task-kind auto"><Icon name="spark" size={12}/></span>{t("Updates from your profile")}</li><li><span className="task-kind manual"><Icon name="check" size={12}/></span>{t("You confirm when done")}</li></ul>
+      </section>
+
+      <div className="section-bar">
+        <div><h2>{t("Your improvement paths")}</h2><p>{t("Five ways to get safer, ranked for your household. Start with the first.")}</p></div>
+        <label className="inline-switch"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)}/><span aria-hidden="true"/>{t("Show finished tasks")}</label>
+      </div>
+
+      <ol className="path-list">{paths.map((p, i) => {
+        const isOpen = open.has(p.id);
+        const tasks = p.tasks.filter((task) => showDone || !task.done);
+        return <li key={p.id} className={`card path-card status-${p.status} ${p.recommended ? "recommended" : ""} ${isOpen ? "open" : ""}`}>
+          <button type="button" className="path-head" aria-expanded={isOpen} aria-controls={`path-${p.id}`} onClick={() => toggle(p.id)}>
+            <span className="path-rank">{i + 1}</span>
+            <span className="path-icon"><Icon name={p.icon}/></span>
+            <span className="path-title"><b>{t(p.title)}</b><small>{t(p.goal)}</small></span>
+            <span className="path-progress">
+              {p.recommended ? <span className="path-chip start">{t("Start here")}</span> : <span className={`path-chip ${p.status}`}>{t(p.status === "done" ? "Done" : p.status === "in-progress" ? "In progress" : "Not started")}</span>}
+              <span className="path-meter"><span className="progress"><i style={{ width: `${p.pct}%` }}/></span><small>{t("{done} of {total} done", { done: p.done, total: p.total })}</small></span>
+            </span>
+            <Icon name="chevron" size={16}/>
+          </button>
+          <div className="path-why">{p.reasons.slice(0, isOpen ? 3 : 1).map((r) => <p key={r.text}><Icon name="spark" size={13}/>{t(r.text, r.vars)}</p>)}</div>
+          {!isOpen && p.next && <div className="path-next"><span>{t("Next")}</span><b>{t(p.next.title)}</b><em>{t("+{n} pts", { n: scoreGain(readiness, p.next) })}</em><TaskAction task={p.next} compact/></div>}
+          {isOpen && <div className="path-tasks" id={`path-${p.id}`}>
+            {tasks.length ? tasks.map((task) => <PlanTaskRow key={task.id} task={task} levelTag={levelIds.has(task.id) ? level : ""}/>)
+              : <p className="path-empty"><Icon name="check" size={15}/>{t("Every task on this path is done.")}</p>}
+            {!showDone && p.done > 0 && <button type="button" className="text-button path-done-toggle" onClick={() => setShowDone(true)}>{tn(p.done, "Show {n} finished task", "Show {n} finished tasks")}</button>}
+          </div>}
+        </li>;
+      })}</ol>
+      {notApplicable.length > 0 && <p className="plan-na">{t("Not counted for your household: {list}.", { list: notApplicable.map((task) => t(task.title).toLowerCase()).join(t("; ")) })}</p>}
+    </div>}
   </div>;
+}
+
+/** One task in a path: check, title, why, effort, source, and its action. */
+function PlanTaskRow({ task, levelTag }: { task: TaskState; levelTag: string }) {
+  const { readiness, setTaskDone } = useReadiness();
+  const { t, time } = useI18n();
+  return <article className={`plan-task ${task.done ? "is-done" : ""}`}>
+    {task.auto ? <span className={`task-check auto ${task.done ? "checked" : ""}`} title={t(task.done ? "Done: detected from your household profile" : "Completes automatically from your household profile")}>{task.done ? <Icon name="check" size={15}/> : <Icon name="spark" size={13}/>}</span>
+      : <button type="button" role="checkbox" aria-checked={task.done} aria-label={`${t(task.done ? "Mark not done" : "Mark done")}: ${t(task.title)}`} className={`task-check manual ${task.done ? "checked" : ""}`} onClick={() => setTaskDone(task.id, !task.done)}>{task.done && <Icon name="check" size={15}/>}</button>}
+    <div className="task-body">
+      <h3>{t(task.title)}{levelTag && !task.done && <span className="level-tag"><Icon name="arrow" size={11}/>{t("Counts toward {level}", { level: levelTag })}</span>}</h3>
+      <p>{t(task.why)}</p>
+      <div className="meta"><span className="task-points">{t("+{n} pts", { n: scoreGain(readiness, task) })}</span><span><Icon name="clock" size={13}/>{time(task.time)}</span><span>{task.source}</span><span className={`task-kind-label ${task.auto ? "auto" : "manual"}`}>{t(task.auto ? "Automatic" : "You confirm")}</span>{task.done && task.doneAt && <span className="task-done-date"><Icon name="check" size={13}/>{t("Done {date}", { date: formatDate(task.doneAt) })}</span>}</div>
+      {/* Products that help finish this task (e.g. gutter guards and a ladder for "Clean dry leaves from your roof and gutters"). */}
+      {!task.done && <ShopForNeeds needs={needsForTask(task.id)} label="Shop for this task"/>}
+    </div>
+    <TaskAction task={task}/>
+  </article>;
 }
 
 // ---- progress tracker ----------------------------------------------------------------
@@ -1962,9 +2302,10 @@ type HistoryPoint = { date: string; score: number };
 // Score over time, from the dated history in the household profile. Single series, so no
 // legend; band thresholds are drawn as faint reference lines. Hover or focus shows values.
 function ScoreHistoryChart({ points }: { points: HistoryPoint[] }) {
+  const { t } = useI18n();
   const [hover, setHover] = useState<number | null>(null);
   const [table, setTable] = useState(false);
-  if (points.length < 2) return <div className="chart-empty"><Icon name="chart"/><b>Your history starts today</b><span>Come back after completing a few tasks to see your score climb.</span></div>;
+  if (points.length < 2) return <div className="chart-empty"><Icon name="chart"/><b>{t("Your history starts today")}</b><span>{t("Come back after completing a few tasks to see your score climb.")}</span></div>;
   const W = 640, H = 230, L = 34, R = 16, T = 14, B = 30;
   const t0 = Date.parse(points[0].date), t1 = Math.max(Date.parse(points[points.length - 1].date), t0 + 86_400_000);
   const x = (d: string) => L + ((Date.parse(d) - t0) / (t1 - t0)) * (W - L - R);
@@ -1974,18 +2315,18 @@ function ScoreHistoryChart({ points }: { points: HistoryPoint[] }) {
   const area = `${path}V${y(0)}H${x(points[0].date)}Z`;
   const ticks = [points[0], points[Math.floor((points.length - 1) / 2)], points[points.length - 1]].filter((p, i, a) => a.findIndex((q) => q.date === p.date) === i);
   return <figure className="score-chart">
-    <figcaption><button type="button" className="text-button" onClick={() => setTable(!table)} aria-pressed={table}>{table ? "Show chart" : "Show as table"}</button></figcaption>
-    {table ? <table className="history-table"><thead><tr><th scope="col">Date</th><th scope="col">Score</th></tr></thead><tbody>{[...points].reverse().map((p) => <tr key={p.date}><th scope="row">{formatDate(p.date)}</th><td>{p.score}</td></tr>)}</tbody></table>
-      : <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Readiness score from ${points[0].score} on ${formatDate(points[0].date)} to ${points[points.length - 1].score} today`} onMouseLeave={() => setHover(null)}>
+    <figcaption><button type="button" className="text-button" onClick={() => setTable(!table)} aria-pressed={table}>{t(table ? "Show chart" : "Show as table")}</button></figcaption>
+    {table ? <table className="history-table"><thead><tr><th scope="col">{t("Date")}</th><th scope="col">{t("Score")}</th></tr></thead><tbody>{[...points].reverse().map((p) => <tr key={p.date}><th scope="row">{formatDate(p.date)}</th><td>{p.score}</td></tr>)}</tbody></table>
+      : <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("Readiness score from {from} on {date} to {to} today", { from: points[0].score, date: formatDate(points[0].date), to: points[points.length - 1].score })} onMouseLeave={() => setHover(null)}>
         {[0, 25, 50, 75, 100].map((v) => <g key={v} className="grid"><line x1={L} x2={W - R} y1={y(v)} y2={y(v)}/><text x={L - 6} y={y(v) + 3}>{v}</text></g>)}
-        {BANDS.slice(1).map((b) => <g key={b.min} className="band-ref"><line x1={L} x2={W - R} y1={y(b.min)} y2={y(b.min)}/><text x={W - R} y={y(b.min) - 4}>{b.label}</text></g>)}
+        {BANDS.slice(1).map((b) => <g key={b.min} className="band-ref"><line x1={L} x2={W - R} y1={y(b.min)} y2={y(b.min)}/><text x={W - R} y={y(b.min) - 4}>{t(b.label)}</text></g>)}
         <path d={area} className="area"/><path d={path} className="line"/>
         {points.map((p, i) => <g key={p.date}>
           <circle cx={x(p.date)} cy={y(p.score)} r={hover === i ? 6 : 4} className="dot"/>
-          <rect x={x(p.date) - 14} y={T} width={28} height={H - T - B} className="hit" tabIndex={0} aria-label={`${formatDate(p.date)}: score ${p.score}`} onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}/>
+          <rect x={x(p.date) - 14} y={T} width={28} height={H - T - B} className="hit" tabIndex={0} aria-label={t("{date}: score {n}", { date: formatDate(p.date), n: p.score })} onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}/>
         </g>)}
-        {ticks.map((p) => <text key={p.date} x={x(p.date)} y={H - 10} className="x-tick" textAnchor="middle">{p === points[points.length - 1] ? "Today" : formatDate(p.date)}</text>)}
-        {hover != null && (() => { const p = points[hover]; const tx = Math.min(Math.max(x(p.date), L + 50), W - R - 50); return <g className="tip" transform={`translate(${tx},${Math.max(y(p.score) - 40, T + 2)})`}><rect x={-50} y={0} width={100} height={30} rx={6}/><text x={0} y={13} textAnchor="middle">{formatDate(p.date)}</text><text x={0} y={25} textAnchor="middle" className="tip-score">Score {p.score}</text></g>; })()}
+        {ticks.map((p) => <text key={p.date} x={x(p.date)} y={H - 10} className="x-tick" textAnchor="middle">{p === points[points.length - 1] ? t("Today") : formatDate(p.date)}</text>)}
+        {hover != null && (() => { const p = points[hover]; const tx = Math.min(Math.max(x(p.date), L + 50), W - R - 50); return <g className="tip" transform={`translate(${tx},${Math.max(y(p.score) - 40, T + 2)})`}><rect x={-50} y={0} width={100} height={30} rx={6}/><text x={0} y={13} textAnchor="middle">{formatDate(p.date)}</text><text x={0} y={25} textAnchor="middle" className="tip-score">{t("Score {n}", { n: p.score })}</text></g>; })()}
       </svg>}
   </figure>;
 }
@@ -1993,6 +2334,7 @@ function ScoreHistoryChart({ points }: { points: HistoryPoint[] }) {
 function Progress() {
   const { profile } = useHousehold();
   const { readiness, score, go } = useReadiness();
+  const { t, tn, time } = useI18n();
   const season = useSeasonCountdown();
   const [range, setRange] = useState<30 | 90 | 0>(0);
   const today = todayISO();
@@ -2001,52 +2343,469 @@ function Progress() {
   const points = range ? (() => { const from = isoDay(new Date(Date.now() - range * 86_400_000)); const before = all.filter((p) => p.date < from).pop(); return [...(before ? [{ date: from, score: before.score }] : []), ...all.filter((p) => p.date >= from)]; })() : all;
   const monthAgo = all.filter((h) => Date.parse(h.date) <= Date.now() - 30 * 86_400_000).pop();
   const delta = monthAgo ? readiness.score - monthAgo.score : null;
-  const activity = readiness.tasks.filter((t) => t.done && t.doneAt).sort((a, b) => b.doneAt!.localeCompare(a.doneAt!));
-  const nextBand = readiness.band.next != null ? BANDS.find((b) => b.min === readiness.band.next)! : null;
-  // Tasks to finish before fire season: the highest-impact ones, enough to reach the next band.
-  const goalTasks: TaskState[] = [];
-  for (const t of readiness.next) { if (nextBand && readiness.score + goalTasks.reduce((s, g) => s + scoreGain(readiness, g), 0) >= nextBand.min && goalTasks.length >= 2) break; goalTasks.push(t); if (goalTasks.length === 4) break; }
+  const activity = readiness.tasks.filter((task) => task.done && task.doneAt).sort((a, b) => b.doneAt!.localeCompare(a.doneAt!));
+  const nextLevel = readiness.nextLevel;
+  // Tasks to finish before fire season: exactly the ones that reach the next level when that's
+  // a manageable list, otherwise the highest-impact few to start with.
+  const reachable = nextLevel != null && nextLevel.tasks.length > 0 && nextLevel.tasks.length <= 5;
+  const nextBand = reachable ? nextLevel : null;
+  const goalTasks: TaskState[] = reachable ? nextLevel.tasks : readiness.next.slice(0, 4);
+  const county = countyLabel(profile);
+  const reach = nextBand ? t(" to reach {level}", { level: t(nextBand.label).toLowerCase() }) : "";
   return <div className="progress-page">
     <PageTitle kicker="READINESS OVER TIME" title="Your Preparedness Progress" copy="Your real score history, where you're strongest, and what you've finished, all from your household's plan."/>
     <div className="metric-grid kpis">
-      <div className="card big-metric"><span>READINESS SCORE</span><b>{score}<em>/100</em></b><small>{readiness.band.label}</small></div>
-      <div className="card big-metric"><span>LAST 30 DAYS</span><b className={delta && delta > 0 ? "safe-text" : ""}>{delta == null ? "—" : delta > 0 ? `+${delta}` : delta}<em>pts</em></b><small>{delta == null ? "Not enough history yet" : monthAgo ? `From ${monthAgo.score} on ${formatDate(monthAgo.date)}` : ""}</small></div>
-      <div className="card big-metric"><span>TASKS DONE</span><b>{readiness.doneCount}<em>/ {readiness.applicable.length}</em></b><small>{readiness.next.length ? `${readiness.next.length} to go` : "All done"}</small></div>
-      <div className="card big-metric"><span>NEXT LEVEL</span><b>{nextBand ? nextBand.min - readiness.score : 0}<em>pts</em></b><small>{nextBand ? `to ${nextBand.label.toLowerCase()}` : "Top level reached"}</small></div>
+      <div className="card big-metric"><span>{t("READINESS SCORE")}</span><b>{score}<em>/100</em></b><small>{t(readiness.band.label)}</small></div>
+      <div className="card big-metric"><span>{t("LAST 30 DAYS")}</span><b className={delta && delta > 0 ? "safe-text" : ""}>{delta == null ? "—" : delta > 0 ? `+${delta}` : delta}<em>{t("pts")}</em></b><small>{delta == null ? t("Not enough history yet") : monthAgo ? t("From {n} on {date}", { n: monthAgo.score, date: formatDate(monthAgo.date) }) : ""}</small></div>
+      <div className="card big-metric"><span>{t("TASKS DONE")}</span><b>{readiness.doneCount}<em>/ {readiness.applicable.length}</em></b><small>{readiness.next.length ? t("{n} to go", { n: readiness.next.length }) : t("All done")}</small></div>
+      <div className="card big-metric"><span>{t("NEXT LEVEL")}</span>{nextLevel ? <><b>{nextLevel.tasks.length}<em>{tn(nextLevel.tasks.length, " task", " tasks")}</em></b><small>{t("to {level}", { level: t(nextLevel.label).toLowerCase() })}</small></> : <><b>—</b><small>{t("Top level reached")}</small></>}</div>
     </div>
 
     <div className="progress-layout">
       <section className="card chart-card">
-        <div className="card-heading"><div><span className="kicker">SCORE HISTORY</span><h2>{delta && delta > 0 ? "Your readiness is trending up" : "Your readiness over time"}</h2></div>
-          <div className="segmented small" role="tablist" aria-label="Time range">{([[30, "30 days"], [90, "90 days"], [0, "All"]] as const).map(([v, l]) => <button key={v} role="tab" aria-selected={range === v} className={range === v ? "active" : ""} onClick={() => setRange(v)}>{l}</button>)}</div></div>
+        <div className="card-heading"><div><span className="kicker">{t("SCORE HISTORY")}</span><h2>{t(delta && delta > 0 ? "Your readiness is trending up" : "Your readiness over time")}</h2></div>
+          <div className="segmented small" role="tablist" aria-label={t("Time range")}>{([[30, "30 days"], [90, "90 days"], [0, "All"]] as const).map(([v, l]) => <button key={v} role="tab" aria-selected={range === v} className={range === v ? "active" : ""} onClick={() => setRange(v)}>{t(l)}</button>)}</div></div>
         <ScoreHistoryChart points={points}/>
       </section>
       <section className="card category-card">
-        <span className="kicker">BY CATEGORY</span><h2>Where you're strongest</h2>
-        {[...readiness.categories].sort((a, b) => b.pct - a.pct).map((c) => <button type="button" className="category-row" key={c.category} onClick={() => go("Preparedness Plan")}><div><span><Icon name={CATEGORY_ICON[c.category]} size={14}/>{c.category}</span><b>{c.pct}%</b></div><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><small>{c.done} of {plural(c.total, "task")}</small></button>)}
+        <span className="kicker">{t("BY CATEGORY")}</span><h2>{t("Where you're strongest")}</h2>
+        {[...readiness.categories].sort((a, b) => b.pct - a.pct).map((c) => <button type="button" className="category-row" key={c.category} onClick={() => go("Preparedness Plan")}><div><span><Icon name={CATEGORY_ICON[c.category]} size={14}/>{t(c.category)}</span><b>{c.pct}%</b></div><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><small>{tn(c.total, "{done} of {n} task", "{done} of {n} tasks", { done: c.done })}</small></button>)}
       </section>
     </div>
 
     <div className="progress-layout lower">
       <section className="card goal-card">
-        <span className="kicker">FIRE-SEASON GOAL</span>
+        <span className="kicker">{t("FIRE-SEASON GOAL")}</span>
         {season.state === "ok" ? <>
-          <h2>{season.inSeason ? "Fire season is under way" : `${season.days} days to get ready`}</h2>
-          <p>{season.inSeason ? `Most fires in ${countyLabel(profile)} start ${season.range}. Finish these now:` : `Most fires in ${countyLabel(profile)} start ${season.range}. Finish these by ${season.readyBy!.toLocaleDateString("en-US", { month: "long", day: "numeric" })}${nextBand ? ` to reach ${nextBand.label.toLowerCase()}` : ""}:`}</p>
-        </> : <><h2>Be ready year-round</h2><p>{season.state === "no-location" ? "Set your county to see when fires usually start there." : season.state === "loading" ? "Loading your county's fire season…" : "Fires can start in any month here. Focus on these:"}</p></>}
-        {goalTasks.length ? <ul className="goal-list">{goalTasks.map((t) => <li key={t.id}><span className="next-icon"><Icon name={CATEGORY_ICON[t.category]} size={15}/></span><div><b>{t.title}</b><small>+{scoreGain(readiness, t)} pts · {t.time}</small></div><TaskAction task={t} compact/></li>)}</ul> : <p className="next-empty"><Icon name="check"/> Every task is done.</p>}
+          <h2>{season.inSeason ? t("Fire season is under way") : tn(season.days, "{n} day to get ready", "{n} days to get ready")}</h2>
+          <p>{season.inSeason ? t("Most fires in {county} start {range}. Finish these now:", { county, range: season.range }) : t("Most fires in {county} start {range}. Finish these by {date}{reach}:", { county, range: season.range, date: season.readyBy!.toLocaleDateString(activeLocale, { month: "long", day: "numeric" }), reach })}</p>
+        </> : <><h2>{t("Be ready year-round")}</h2><p>{t(season.state === "no-location" ? "Set your county to see when fires usually start there." : season.state === "loading" ? "Loading your county's fire season…" : "Fires can start in any month here. Focus on these:")}</p></>}
+        {goalTasks.length ? <ul className="goal-list">{goalTasks.map((task) => <li key={task.id}><span className="next-icon"><Icon name={CATEGORY_ICON[task.category]} size={15}/></span><div><b>{t(task.title)}</b><small>{t("+{n} pts", { n: scoreGain(readiness, task) })} · {time(task.time)}</small></div><TaskAction task={task} compact/></li>)}</ul> : <p className="next-empty"><Icon name="check"/> {t("Every task is done.")}</p>}
       </section>
       <section className="card activity-card">
-        <span className="kicker">RECENT ACTIVITY</span><h2>What you've finished</h2>
-        {activity.length ? <ol className="activity-list">{activity.slice(0, 8).map((t) => <li key={t.id}><span className={`activity-dot ${t.auto ? "auto" : ""}`}><Icon name={t.auto ? "spark" : "check"} size={12}/></span><div><b>{t.title}</b><small>{formatDate(t.doneAt!)} · {t.category} · {t.auto ? "detected from your profile" : "marked done"}</small></div><strong>+{scoreGain(readiness, t)}</strong></li>)}</ol>
-          : <p className="next-empty">Tasks you finish will show up here with the date.</p>}
-        {activity.length > 8 && <Button variant="ghost" onClick={() => go("Preparedness Plan")}>See all {activity.length} completed tasks <Icon name="arrow"/></Button>}
+        <span className="kicker">{t("RECENT ACTIVITY")}</span><h2>{t("What you've finished")}</h2>
+        {activity.length ? <ol className="activity-list">{activity.slice(0, 8).map((task) => <li key={task.id}><span className={`activity-dot ${task.auto ? "auto" : ""}`}><Icon name={task.auto ? "spark" : "check"} size={12}/></span><div><b>{t(task.title)}</b><small>{formatDate(task.doneAt!)} · {t(task.category)} · {t(task.auto ? "detected from your profile" : "marked done")}</small></div><strong>+{scoreGain(readiness, task)}</strong></li>)}</ol>
+          : <p className="next-empty">{t("Tasks you finish will show up here with the date.")}</p>}
+        {activity.length > 8 && <Button variant="ghost" onClick={() => go("Preparedness Plan")}>{t("See all {n} completed tasks", { n: activity.length })} <Icon name="arrow"/></Button>}
       </section>
     </div>
   </div>;
 }
 
 // ---- settings ------------------------------------------------------------------------
+
+// ---- accessibility: ability-based evacuation, multi-sensory alerts, medical equipment, medications ----
+
+// Multi-sensory alerts are a per-device setting: what this phone or computer can do (flash,
+// vibrate, sound, speak) differs between devices, like the text-size preference below.
+type AlertPrefs = { flash: boolean; vibrate: boolean; sound: boolean; tone: "low" | "high"; speak: boolean; repeat: boolean; autoFire: boolean };
+const ALERT_PREFS_DEFAULT: AlertPrefs = { flash: true, vibrate: true, sound: true, tone: "low", speak: true, repeat: true, autoFire: false };
+const alertPrefStore = {
+  get(): AlertPrefs { try { return { ...ALERT_PREFS_DEFAULT, ...JSON.parse(localStorage.getItem("readyca-alert-prefs") ?? "{}") }; } catch { return ALERT_PREFS_DEFAULT; } },
+  set(v: AlertPrefs) { try { localStorage.setItem("readyca-alert-prefs", JSON.stringify(v)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event("readyca-alert-prefs")); },
+};
+function useAlertPrefs(): [AlertPrefs, (v: AlertPrefs) => void] {
+  const [v, setV] = useState(alertPrefStore.get);
+  useEffect(() => { const sync = () => setV(alertPrefStore.get()); window.addEventListener("readyca-alert-prefs", sync); return () => window.removeEventListener("readyca-alert-prefs", sync); }, []);
+  return [v, alertPrefStore.set];
+}
+// Automatic alerts already shown on this device, so a nearby fire alerts once a day, not on every page load.
+const alertedStore = {
+  has(id: string) { try { return (JSON.parse(localStorage.getItem("readyca-alerted") ?? "[]") as string[]).includes(id); } catch { return false; } },
+  add(id: string) { try { const ids = JSON.parse(localStorage.getItem("readyca-alerted") ?? "[]") as string[]; localStorage.setItem("readyca-alerted", JSON.stringify([...ids, id].slice(-50))); } catch { /* storage unavailable */ } },
+};
+
+type SensoryAlert = { title: string; copy: string; test?: boolean; page?: string };
+const SENSORY_EVENT = "readyca-sensory-alert";
+const raiseSensoryAlert = (alert: SensoryAlert) => window.dispatchEvent(new CustomEvent<SensoryAlert>(SENSORY_EVENT, { detail: alert }));
+
+const canVibrate = () => typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
+const canSpeak = () => typeof window !== "undefined" && "speechSynthesis" in window;
+let audioCtx: AudioContext | null = null;
+// Temporal-three pattern (three half-second beeps), the standard evacuation signal. The 520 Hz
+// low-frequency square wave is the tone smoke alarms use for people with hearing loss.
+function playAlertTone(tone: AlertPrefs["tone"]): () => void {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return () => {};
+    audioCtx ??= new Ctx();
+    void audioCtx.resume();
+    const ctx = audioCtx, t0 = ctx.currentTime + 0.05;
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.type = tone === "low" ? "square" : "sine";
+    osc.frequency.value = tone === "low" ? 520 : 3000;
+    gain.gain.setValueAtTime(0, t0);
+    for (let i = 0; i < 3; i++) { gain.gain.setValueAtTime(tone === "low" ? 0.12 : 0.08, t0 + i); gain.gain.setValueAtTime(0, t0 + i + 0.5); }
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0); osc.stop(t0 + 3);
+    return () => { try { osc.stop(); } catch { /* already stopped */ } };
+  } catch { return () => {}; }
+}
+
+// Full-screen alert that uses every channel the person turned on: flashing screen (at most once
+// a second, well under the three-flashes-per-second seizure threshold), vibration, alarm tone,
+// and speech. Repeats until acknowledged. Raised by "Test alert" or by a fire near home.
+function SensoryAlertHost() {
+  const [prefs] = useAlertPrefs();
+  const [alert, setAlert] = useState<SensoryAlert | null>(null);
+  const fire = useLocalFireStatus();
+  const { go } = useReadiness();
+  const ackRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const on = (e: Event) => setAlert((e as CustomEvent<SensoryAlert>).detail);
+    window.addEventListener(SENSORY_EVENT, on);
+    return () => window.removeEventListener(SENSORY_EVENT, on);
+  }, []);
+  useEffect(() => {
+    if (!prefs.autoFire || fire.state !== "near") return;
+    const id = `near-${todayISO()}`;
+    if (alertedStore.has(id)) return;
+    alertedStore.add(id);
+    setAlert({ title: "Fire detected near your home", copy: `A satellite detected fire about ${Math.round(fire.nearest!.miles)} miles ${fire.direction} of home. Check official evacuation orders now. Anyone who needs extra time should leave at the Evacuation Warning.`, page: "Wildfire Risk" });
+  }, [prefs.autoFire, fire.state]);
+  useEffect(() => {
+    if (!alert) return;
+    ackRef.current?.focus();
+    let stopTone = () => {};
+    const run = () => {
+      if (prefs.sound) { stopTone(); stopTone = playAlertTone(prefs.tone); }
+      if (prefs.vibrate && canVibrate()) navigator.vibrate([500, 250, 500, 250, 500]);
+      if (prefs.speak && canSpeak()) {
+        // Speak what's on screen, so a translated page is read in the reader's language.
+        const text = [document.getElementById("sensory-title")?.textContent, document.getElementById("sensory-copy")?.textContent].filter(Boolean).join(". ");
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text || `${alert.title}. ${alert.copy}`);
+        u.lang = document.documentElement.lang || "en"; u.rate = 0.9;
+        window.speechSynthesis.speak(u);
+      }
+    };
+    run();
+    const timer = prefs.repeat ? window.setInterval(run, 12000) : undefined;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setAlert(null); };
+    document.addEventListener("keydown", key);
+    return () => { window.clearInterval(timer); stopTone(); if (canVibrate()) navigator.vibrate(0); if (canSpeak()) window.speechSynthesis.cancel(); document.removeEventListener("keydown", key); };
+  }, [alert]);
+  if (!alert) return null;
+  return <div className={`sensory-alert ${prefs.flash ? "flash" : ""}`} role="alertdialog" aria-modal="true" aria-labelledby="sensory-title" aria-describedby="sensory-copy">
+    <div className="sensory-box">
+      <span className="sensory-icon"><Icon name={alert.test ? "bell" : "flame"} size={40}/></span>
+      <small className="sensory-kind">{alert.test ? "TEST ALERT · NOT A REAL EMERGENCY" : "EMERGENCY ALERT"}</small>
+      <h2 id="sensory-title">{alert.title}</h2>
+      <p id="sensory-copy">{alert.copy}</p>
+      <div className="sensory-actions">
+        <button ref={ackRef} type="button" className="sensory-ack" onClick={() => setAlert(null)}>I'm aware</button>
+        {alert.page && <button type="button" className="sensory-secondary" onClick={() => { setAlert(null); go(alert.page!); }}>Open details</button>}
+      </div>
+      <small className="sensory-foot">In danger? Call 911, or text 911 if you can't speak or hear.</small>
+    </div>
+  </div>;
+}
+
+type AccessTab = "Overview" | "Evacuation" | "Alerts" | "Equipment" | "Medications";
+const ACCESS_TABS: [AccessTab, string, IconName][] = [
+  ["Overview", "Overview", "grid"], ["Evacuation", "Ability-based evacuation", "route"], ["Alerts", "Multi-sensory alerts", "bell"],
+  ["Equipment", "Medical equipment", "plug"], ["Medications", "Vital medications", "pill"],
+];
+type AccessCtx = { plan: AccessPlan; people: AccessPerson[]; a: AccessAnalysis; setAccess: (change: (x: AccessPlan) => AccessPlan) => void; setTab: (t: AccessTab) => void };
+
+function useAccessPeople(): AccessPerson[] {
+  const user = useCurrentUser();
+  const { profile } = useHousehold();
+  return [{ id: OWNER_ID, name: user.firstName, supportNeeds: profile.owner.supportNeeds }, ...profile.members.map((m) => ({ id: m.id, name: m.name, supportNeeds: m.supportNeeds }))];
+}
+const personName = (people: AccessPerson[], id: string) => (id === OWNER_ID ? `${people[0]?.name ?? "You"} (you)` : people.find((p) => p.id === id)?.name ?? "");
+const accessTone = (v: number): "green" | "blue" | "orange" => (v >= 80 ? "green" : v >= 50 ? "blue" : "orange");
+
+function Accessibility({ onSignIn }: { onSignIn: () => void }) {
+  const { profile, update } = useHousehold();
+  const people = useAccessPeople();
+  const plan = profile.access;
+  const a = analyzeAccess(plan, people);
+  const [tab, setTab] = useState<AccessTab>("Overview");
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const setAccess = (change: (x: AccessPlan) => AccessPlan) => update((p) => ({ ...p, access: change(p.access) }));
+  const ctx: AccessCtx = { plan, people, a, setAccess, setTab };
+  const scoreOf: Record<AccessTab, number | null> = { Overview: null, Evacuation: a.evacuation, Alerts: a.alerts, Equipment: a.equipment, Medications: a.medications };
+  // Arrow keys move between tabs (WAI-ARIA tabs pattern).
+  const onTabKey = (e: React.KeyboardEvent, i: number) => {
+    const n = ACCESS_TABS.length;
+    const next = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault(); setTab(ACCESS_TABS[next][0]); tabRefs.current[next]?.focus();
+  };
+  return <div className="access-page">
+    <div className="no-print">
+      <PageTitle kicker="ACCESS & FUNCTIONAL NEEDS" title="Accessibility" copy="Plan an evacuation that fits every ability: who needs more time and help, how each person gets warned, and the medical equipment and medicines that must come along."/>
+      <div className="access-tabs" role="tablist" aria-label="Accessibility sections">{ACCESS_TABS.map(([id, label, icon], i) => {
+        const score = scoreOf[id];
+        return <button key={id} ref={(el) => { tabRefs.current[i] = el; }} id={`access-tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="access-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? "active" : ""} onClick={() => setTab(id)} onKeyDown={(e) => onTabKey(e, i)}>
+          <Icon name={icon} size={16}/><span>{label}</span>{score != null && <b className={`access-tab-score ${accessTone(score)}`}>{score}%</b>}
+        </button>;
+      })}</div>
+    </div>
+    <div id="access-panel" role="tabpanel" aria-labelledby={`access-tab-${tab}`}>
+      {tab === "Overview" && <AccessOverview {...ctx}/>}
+      {tab === "Evacuation" && <AbilityEvacuation {...ctx}/>}
+      {tab === "Alerts" && <SensoryAlerts {...ctx}/>}
+      {tab === "Equipment" && <MedicalEquipment {...ctx}/>}
+      {tab === "Medications" && <VitalMedications {...ctx}/>}
+    </div>
+    <div className="no-print access-save"><SaveStatus onSignIn={onSignIn}/></div>
+  </div>;
+}
+
+function AccessOverview({ a, plan, people, setTab }: AccessCtx) {
+  const areas: [AccessTab, string, number, IconName, string][] = [
+    ["Evacuation", "Ability-based evacuation", a.evacuation, "route", a.withNeeds.length ? `${plural(a.withNeeds.length, "person")} with access needs planned for` : "No access needs recorded yet"],
+    ["Alerts", "Multi-sensory alerts", a.alerts, "bell", `${ALERT_CHANNELS.filter((c) => plan.channels[c.id]).length} of ${ALERT_CHANNELS.length} alert channels set up`],
+    ["Equipment", "Medical equipment", a.equipment, "plug", plan.devices.length ? `${plural(plan.devices.length, "device")}, ${plan.devices.filter((d) => d.powered).length} needing power` : "No equipment listed"],
+    ["Medications", "Vital medications", a.medications, "pill", plan.medications.length ? `${plural(plan.medications.length, "medication")}, ${plan.medications.filter((m) => m.critical).length} critical` : "No medications listed"],
+  ];
+  return <div className="access-overview">
+    <section className="card access-hero">
+      <ScoreRing score={a.overall} compact/>
+      <div><span className="kicker">ACCESS READINESS</span><h2>{a.overall >= 80 ? "Your plan covers everyone's needs" : a.overall >= 50 ? "Your plan is taking shape" : "Start with the people who need the most time"}</h2>
+        <p>People with disabilities, older adults, and anyone using medical equipment are at greater risk in a wildfire. Cal OES advises leaving at the <b>Evacuation Warning</b> rather than waiting for an order when you need extra time.</p></div>
+    </section>
+    <div className="access-area-grid">{areas.map(([tab, label, value, icon, detail]) => <button type="button" key={tab} className="card access-area" onClick={() => setTab(tab)}>
+      <span className="access-area-icon"><Icon name={icon}/></span>
+      <div><b>{label}</b><small>{detail}</small><div className="progress" aria-hidden="true"><i style={{ width: `${value}%` }}/></div></div>
+      <strong className={accessTone(value)}>{value}%</strong>
+    </button>)}</div>
+    <section className="card access-gaps"><div className="card-heading"><div><span className="kicker">NEXT STEPS</span><h3>{a.gaps.length ? `${plural(a.gaps.length, "step")} to close` : "No gaps found"}</h3></div></div>
+      {a.gaps.length === 0 ? <div className="all-ready"><Icon name="check"/><div><b>Everything here is in place</b><span>Review equipment every six months and practice the evacuation once a year.</span></div></div>
+        : <ol className="access-gap-list">{a.gaps.slice(0, 6).map((g) => <li key={g.title}><button type="button" onClick={() => setTab(g.area)}><Badge tone="blue">{g.area.toUpperCase()}</Badge><div><b>{g.title}</b><span>{g.copy}</span></div><Icon name="chevron" size={14}/></button></li>)}</ol>}
+    </section>
+    {people.length > 0 && a.withNeeds.length === 0 && <EmptyState icon="access" title="Add access needs for anyone who needs them" copy="Open Ability-based evacuation to note mobility, vision, hearing, cognitive, breathing, or power-dependent needs for each person."/>}
+  </div>;
+}
+
+function AbilityEvacuation({ plan, people, a, setAccess }: AccessCtx) {
+  const { profile } = useHousehold();
+  const [selected, setSelected] = useState(() => a.withNeeds[0]?.id ?? people.find((p) => p.supportNeeds.trim())?.id ?? OWNER_ID);
+  const person = people.find((p) => p.id === selected) ?? people[0];
+  const pa = personAccess(plan, person.id);
+  const setPerson = (change: Partial<PersonAccess>) => setAccess((x) => ({ ...x, people: { ...x.people, [person.id]: { ...personAccess(x, person.id), ...change } } }));
+  const toggleNeed = (n: AbilityNeed) => setPerson({ needs: pa.needs.includes(n) ? pa.needs.filter((x) => x !== n) : [...pa.needs, n] });
+  const suggested = suggestNeeds(person.supportNeeds).filter((n) => !pa.needs.includes(n));
+  const others = people.filter((p) => p.id !== person.id);
+  const customHelper = pa.helper !== "" && !others.some((p) => p.id === pa.helper);
+  const [helperOther, setHelperOther] = useState(false);
+  useEffect(() => setHelperOther(false), [selected]);
+  const steps = [...new Set(pa.needs.flatMap((n) => needInfo(n).steps))];
+  const lead = a.leadMinutes(person.id);
+  const order = [...people].sort((x, y) => a.leadMinutes(y.id) - a.leadMinutes(x.id)).filter((p) => personAccess(plan, p.id).needs.length);
+  const accessibleTransport = profile.vehicles.length === 0 && pa.transport === "household";
+  return <div className="access-evac">
+    <div className="access-people" role="group" aria-label="Choose a person">{people.map((p) => {
+      const n = personAccess(plan, p.id).needs.length;
+      return <button type="button" key={p.id} aria-pressed={selected === p.id} className={selected === p.id ? "active" : ""} onClick={() => setSelected(p.id)}>
+        <span className="access-avatar">{initials(p.name)}</span><span><b>{personName(people, p.id)}</b><small>{n ? `${plural(n, "need")} · leave ${a.leadMinutes(p.id)} min earlier` : p.supportNeeds ? "Support needs noted" : "No access needs"}</small></span>
+      </button>;
+    })}</div>
+
+    <div className="access-split">
+      <section className="card access-card">
+        <div className="card-heading"><div><span className="kicker">ACCESS NEEDS</span><h3>{personName(people, person.id)}</h3><p>Select everything that applies. Each choice adds steps, time, and the right alerts to the plan.</p></div></div>
+        {suggested.length > 0 && <div className="access-suggest"><Icon name="spark" size={15}/><span>From the household profile ("{person.supportNeeds}"):</span>{suggested.map((n) => <button type="button" key={n} onClick={() => toggleNeed(n)}>+ {needInfo(n).short}</button>)}</div>}
+        <div className="need-grid">{NEEDS.map((n) => <button type="button" key={n.id} aria-pressed={pa.needs.includes(n.id)} className={`need-chip ${pa.needs.includes(n.id) ? "on" : ""}`} onClick={() => toggleNeed(n.id)}>
+          <span className="need-check">{pa.needs.includes(n.id) && <Icon name="check" size={13}/>}</span>{n.label}
+        </button>)}</div>
+        {pa.needs.length > 0 && <div className="hh-form access-form">
+          <label>How they'll evacuate<select value={pa.transport} onChange={(e) => setPerson({ transport: e.target.value as TransportMode })}><option value="">Choose…</option>{TRANSPORT.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <label>Helper{helperOther || customHelper
+            ? <input value={pa.helper} maxLength={60} placeholder="Name of helper" autoFocus={helperOther} onChange={(e) => setPerson({ helper: e.target.value })}/>
+            : <select value={pa.helper} onChange={(e) => { if (e.target.value === "__other") { setHelperOther(true); setPerson({ helper: "" }); } else setPerson({ helper: e.target.value }); }}><option value="">Not assigned</option>{others.map((p) => <option key={p.id} value={p.id}>{personName(people, p.id)}</option>)}<option value="__other">Someone else…</option></select>}</label>
+          <label>Backup helper<input value={pa.backupHelper} maxLength={60} placeholder="e.g. Neighbor, caregiver" onChange={(e) => setPerson({ backupHelper: e.target.value })}/></label>
+          <fieldset className="hh-wide leave-at"><legend>When to leave</legend>
+            <label><input type="radio" name={`leave-${person.id}`} checked={pa.leaveAt === "warning"} onChange={() => setPerson({ leaveAt: "warning" })}/><span><b>At the Evacuation Warning</b> (recommended)</span></label>
+            <label><input type="radio" name={`leave-${person.id}`} checked={pa.leaveAt === "order"} onChange={() => setPerson({ leaveAt: "order" })}/><span><b>At the Evacuation Order</b></span></label>
+          </fieldset>
+          <label className="hh-wide">Allergies and conditions (printed on the medication card)<input value={pa.medicalNotes} maxLength={160} placeholder="e.g. Diabetic. Allergic to penicillin." onChange={(e) => setPerson({ medicalNotes: e.target.value })}/></label>
+          <label className="hh-wide">Notes for helpers<input value={pa.notes} maxLength={160} placeholder="e.g. Sleeps downstairs; transfer from left side" onChange={(e) => setPerson({ notes: e.target.value })}/></label>
+        </div>}
+        {pa.transport === "paratransit" && <p className="settings-note"><Icon name="help" size={14}/> Register ahead: many California counties keep a voluntary list of residents who need evacuation help, and paratransit needs advance notice. Call your county Office of Emergency Services.</p>}
+        {accessibleTransport && <p className="settings-note error"><Icon name="car" size={14}/> No vehicles are listed in My Household yet.</p>}
+      </section>
+
+      <section className="card access-card access-plan-card">
+        <div className="card-heading"><div><span className="kicker">PERSONAL EVACUATION PLAN</span><h3>{pa.needs.length ? `Allow about ${lead} minutes to get out` : "No access needs selected"}</h3><p>{pa.needs.length ? `${pa.leaveAt === "warning" ? "Leave at the Evacuation Warning" : "Plan is to leave at the order; consider the Warning instead"}. ${pa.transport ? TRANSPORT.find(([id]) => id === pa.transport)![1] : "Transport not chosen"}${pa.helper ? `, helped by ${personName(people, pa.helper) || pa.helper}` : ""}.` : "Select needs on the left to build a step-by-step plan."}</p></div></div>
+        {pa.needs.length > 0 && <>
+          <div className="lead-bar" aria-label={`About ${lead} minutes: ${BASE_MINUTES} base plus extra time for access needs`}>
+            <i style={{ width: `${(BASE_MINUTES / lead) * 100}%` }}><span>{BASE_MINUTES} min base</span></i>
+            {pa.needs.map((n) => <i key={n} className="extra" style={{ width: `${(needInfo(n).extraMinutes / lead) * 100}%` }} title={`${needInfo(n).short}: +${needInfo(n).extraMinutes} min`}><span>+{needInfo(n).extraMinutes}</span></i>)}
+          </div>
+          <ol className="access-steps">{steps.map((s) => <li key={s}>{s}</li>)}</ol>
+          <div className="settings-inline"><div><b>Practice run</b><small>{pa.practicedAt ? `Last practiced ${formatDay(pa.practicedAt)}` : "Time a practice evacuation, then record it here."}</small></div><Button variant="secondary" icon="check" onClick={() => setPerson({ practicedAt: todayISO() })}>Practiced today</Button></div>
+        </>}
+      </section>
+    </div>
+
+    {order.length > 0 && <section className="card access-card"><div className="card-heading"><div><span className="kicker">HOUSEHOLD SEQUENCE</span><h3>Who to help first</h3><p>When a Warning is issued, start with the people who need the most time.</p></div></div>
+      <ol className="access-order">{order.map((p) => { const x = personAccess(plan, p.id); return <li key={p.id}><b>{personName(people, p.id)}</b><span>{x.needs.map((n) => needInfo(n).short).join(", ")}</span><span>{x.helper ? `Helper: ${personName(people, x.helper) || x.helper}` : "No helper"}</span><strong>~{a.leadMinutes(p.id)} min</strong></li>; })}</ol>
+    </section>}
+  </div>;
+}
+
+function SensoryAlerts({ plan, people, setAccess }: AccessCtx) {
+  const [prefs, setPrefs] = useAlertPrefs();
+  const set = (change: Partial<AlertPrefs>) => setPrefs({ ...prefs, ...change });
+  const test = () => raiseSensoryAlert({ test: true, title: "This is a test of your ReadyCA alert", copy: "In a real emergency this screen would tell you what is happening and what to do. Press I'm aware to stop the alert." });
+  const channelFor: Record<string, [string, IconName]> = { visual: ["Flashing screen & strobe", "spark"], vibration: ["Vibration & bed shaker", "phone"], sound: ["Alarm tone", "bell"], speech: ["Spoken message", "users"], person: ["In-person check", "home"] };
+  const withNeeds = people.filter((p) => personAccess(plan, p.id).needs.length);
+  return <div className="access-alerts">
+    <section className="card access-card">
+      <div className="card-heading"><div><span className="kicker">THIS DEVICE</span><h3>Alert style</h3><p>Choose how ReadyCA gets your attention on this device. Use several at once so no one depends on a single sense.</p></div><Button icon="bell" onClick={test}>Test alert</Button></div>
+      <div className="access-toggles">
+        <Toggle id="al-flash" label="Flashing screen" detail="Flashes red and white once a second, slow enough to be safe for photosensitivity." checked={prefs.flash} onChange={(v) => set({ flash: v })}/>
+        <Toggle id="al-vibrate" label="Vibration" detail={canVibrate() ? "Pulses the phone in a repeating pattern." : "This device or browser can't vibrate (common on iPhone and computers)."} checked={prefs.vibrate} onChange={(v) => set({ vibrate: v })}/>
+        <Toggle id="al-sound" label="Alarm tone" detail="Three-beep evacuation pattern." checked={prefs.sound} onChange={(v) => set({ sound: v })}/>
+        {prefs.sound && <div className="toggle-row"><div><span className="setting-label" id="tone-label">Tone</span><small>Low-frequency tones are easier to hear with age-related hearing loss.</small></div>
+          <div className="segmented small" role="radiogroup" aria-labelledby="tone-label">{([["low", "Low 520 Hz"], ["high", "High 3 kHz"]] as const).map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={prefs.tone === v} className={prefs.tone === v ? "active" : ""} onClick={() => set({ tone: v })}>{l}</button>)}</div></div>}
+        <Toggle id="al-speak" label="Spoken message" detail={canSpeak() ? "Reads the alert aloud in your app language, for blind and low-vision users." : "Speech isn't available in this browser."} checked={prefs.speak} onChange={(v) => set({ speak: v })}/>
+        <Toggle id="al-repeat" label="Repeat until acknowledged" detail="Replays every 12 seconds until someone presses I'm aware." checked={prefs.repeat} onChange={(v) => set({ repeat: v })}/>
+        <Toggle id="al-auto" label="Alert me when fire is detected near home" detail="While ReadyCA is open, raise this alert once a day when a satellite detects fire within 15 miles of home." checked={prefs.autoFire} onChange={(v) => set({ autoFire: v })}/>
+      </div>
+      <p className="settings-note"><Icon name="shield" size={14}/> ReadyCA alerts only work while the app is open. Official alerts below reach you even when it isn't.</p>
+    </section>
+
+    {withNeeds.length > 0 && <section className="card access-card"><div className="card-heading"><div><span className="kicker">WHO NEEDS WHAT</span><h3>Alert channels by person</h3><p>Based on each person's access needs. Make sure every listed channel reaches them.</p></div></div>
+      <div className="alert-matrix">{withNeeds.map((p) => {
+        const channels = [...new Set(personAccess(plan, p.id).needs.flatMap((n) => needInfo(n).alerts))];
+        return <div key={p.id} className="alert-row"><b>{personName(people, p.id)}</b><div>{channels.length ? channels.map((c) => <span key={c} className="alert-chip"><Icon name={channelFor[c][1]} size={13}/>{channelFor[c][0]}</span>) : <span className="alert-chip">Standard alerts</span>}</div></div>;
+      })}</div>
+    </section>}
+
+    <section className="card access-card"><div className="card-heading"><div><span className="kicker">OFFICIAL ALERTS</span><h3>Alert channels set up</h3><p>Evacuation orders come from your county, not from ReadyCA. Set up several ways to receive them.</p></div></div>
+      <ul className="access-checklist">{ALERT_CHANNELS.map((c) => <li key={c.id}>
+        <label><input type="checkbox" checked={!!plan.channels[c.id]} onChange={(e) => setAccess((x) => ({ ...x, channels: { ...x.channels, [c.id]: e.target.checked } }))}/><span><b>{c.label}</b><small>{c.detail}</small><em>{c.helps}</em></span></label>
+        {c.url && <a className="text-button" href={c.url} target="_blank" rel="noreferrer">Open <Icon name="external" size={13}/></a>}
+      </li>)}</ul>
+    </section>
+  </div>;
+}
+
+function DeviceForm({ initial, people, onSave, onCancel }: { initial?: MedicalDevice; people: AccessPerson[]; onSave: (d: MedicalDevice) => void; onCancel: () => void }) {
+  const [d, setD] = useState<MedicalDevice>(() => initial ?? { id: newId(), kind: "Oxygen concentrator", name: "", personId: people.find((p) => p.supportNeeds)?.id ?? OWNER_ID, powered: true, backupHours: null, backupPower: "", portable: true, location: "", checkedAt: null });
+  const set = (change: Partial<MedicalDevice>) => setD((x) => ({ ...x, ...change }));
+  return <form className="hh-form access-form" onSubmit={(e) => { e.preventDefault(); onSave({ ...d, name: tidy(d.name) }); }}>
+    <label>Type<select value={d.kind} onChange={(e) => { const info = deviceInfo(e.target.value as DeviceKind); set({ kind: info.kind, powered: info.powered, portable: info.portable }); }}>{DEVICES.map((x) => <option key={x.kind}>{x.kind}</option>)}</select></label>
+    <label>Name or model<input value={d.name} maxLength={60} placeholder="Optional" onChange={(e) => set({ name: e.target.value })}/></label>
+    <label>Used by<select value={d.personId} onChange={(e) => set({ personId: e.target.value })}>{people.map((p) => <option key={p.id} value={p.id}>{personName(people, p.id)}</option>)}</select></label>
+    <label>Kept where<input value={d.location} maxLength={60} placeholder="e.g. Bedroom closet" onChange={(e) => set({ location: e.target.value })}/></label>
+    <label className="acc-check"><input type="checkbox" checked={d.powered} onChange={(e) => set({ powered: e.target.checked })}/>Needs electricity</label>
+    <label className="acc-check"><input type="checkbox" checked={d.portable} onChange={(e) => set({ portable: e.target.checked })}/>Fits in the evacuation vehicle</label>
+    {d.powered && <>
+      <label>Hours it runs without grid power<input value={d.backupHours ?? ""} inputMode="numeric" maxLength={4} placeholder="e.g. 8" onChange={(e) => { const n = Number.parseInt(e.target.value.replace(/\D/g, ""), 10); set({ backupHours: Number.isFinite(n) ? n : null }); }}/></label>
+      <label>Backup power<input value={d.backupPower} maxLength={80} placeholder="e.g. 2 spare batteries, car charger" onChange={(e) => set({ backupPower: e.target.value })}/></label>
+    </>}
+    <FormActions onCancel={onCancel} submitLabel={initial ? "Save" : "Add equipment"}/>
+  </form>;
+}
+
+function MedicalEquipment({ plan, people, a, setAccess }: AccessCtx) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const save = (d: MedicalDevice) => { setAccess((x) => ({ ...x, devices: x.devices.some((y) => y.id === d.id) ? x.devices.map((y) => (y.id === d.id ? d : y)) : [...x.devices, d] })); setEditing(null); };
+  const remove = (id: string) => setAccess((x) => ({ ...x, devices: x.devices.filter((d) => d.id !== id) }));
+  const setPower = (change: Partial<AccessPlan["power"]>) => setAccess((x) => ({ ...x, power: { ...x.power, ...change } }));
+  const powered = plan.devices.filter((d) => d.powered);
+  const shortest = powered.length ? Math.min(...powered.map((d) => d.backupHours ?? 0)) : null;
+  return <div className="access-equipment">
+    <section className="card access-card">
+      <div className="card-heading"><div><span className="kicker">EQUIPMENT INVENTORY</span><h3>{plan.devices.length ? `${plural(plan.devices.length, "device")} to bring` : "List the equipment your household depends on"}</h3><p>Mobility aids, breathing and power-dependent devices, hearing and vision aids. Check each one and its accessories every six months.</p></div><Button onClick={() => setEditing("new")} disabled={editing === "new"}>Add equipment</Button></div>
+      {editing === "new" && <div className="access-edit"><DeviceForm people={people} onSave={save} onCancel={() => setEditing(null)}/></div>}
+      {plan.devices.length === 0 && editing !== "new" && <EmptyState icon="plug" title="No equipment yet" copy="Add oxygen, CPAP, wheelchairs, hearing aids, insulin pumps, and anything else that must come along."/>}
+      <div className="device-grid">{plan.devices.map((d) => {
+        if (editing === d.id) return <article key={d.id} className="device-card editing"><DeviceForm initial={d} people={people} onSave={save} onCancel={() => setEditing(null)}/></article>;
+        const hours = d.backupHours ?? 0, ok = hours >= BACKUP_TARGET_HOURS, stale = isStale(d.checkedAt);
+        return <article key={d.id} className="device-card">
+          <div className="device-head"><span className="access-area-icon"><Icon name={d.powered ? "plug" : "access"}/></span><div><b>{d.name || d.kind}</b><small>{d.name ? `${d.kind} · ` : ""}{personName(people, d.personId) || "Unassigned"}</small></div>
+            <div className="device-badges">{d.powered && <Badge tone={ok ? "green" : "orange"}>{ok ? "POWER READY" : "NEEDS POWER"}</Badge>}{!d.portable && <Badge tone="gray">NOT PORTABLE</Badge>}</div></div>
+          {d.powered && <div className="runtime"><div className="runtime-label"><span>Backup runtime</span><b>{hours ? `${hours} h` : "Not set"} <small>/ {BACKUP_TARGET_HOURS} h goal</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={BACKUP_TARGET_HOURS} aria-valuenow={Math.min(hours, BACKUP_TARGET_HOURS)} aria-label="Backup runtime"><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (hours / BACKUP_TARGET_HOURS) * 100)}%` }}/></div>{d.backupPower && <small>{d.backupPower}</small>}</div>}
+          <p className="device-pack"><Icon name="box" size={13}/><span><b>Pack with it:</b> {deviceInfo(d.kind).pack}</span></p>
+          {d.location && <p className="device-pack"><Icon name="pin" size={13}/><span>{d.location}</span></p>}
+          {!d.portable && <p className="device-pack"><Icon name="help" size={13}/><span>Won't fit in your vehicle: plan a portable backup or where to get one.</span></p>}
+          <div className="person-actions"><button type="button" onClick={() => save({ ...d, checkedAt: todayISO() })}>{stale ? "Mark checked today" : `✓ Checked ${formatDay(d.checkedAt!)}`}</button><button type="button" onClick={() => setEditing(d.id)}>Edit</button><button type="button" className="danger-link" onClick={() => remove(d.id)}>Remove</button></div>
+        </article>;
+      })}</div>
+    </section>
+
+    <section className="card access-card">
+      <div className="card-heading"><div><span className="kicker">POWER SHUTOFF READINESS</span><h3>{shortest == null ? "Backup power" : shortest >= BACKUP_TARGET_HOURS ? "Powered equipment can ride out a 3-day shutoff" : `Shortest backup runtime: ${shortest} hours`}</h3><p>Utilities may cut power during high fire danger (Public Safety Power Shutoffs), sometimes for several days. Equipment score: {a.equipment}%.</p></div></div>
+      <div className="access-toggles">
+        <Toggle id="pw-baseline" label="Enrolled in Medical Baseline" detail="PG&E, SCE, SDG&E and other California utilities give Medical Baseline customers extra notice and check-ins before a shutoff. Ask your doctor to certify the application." checked={plan.power.medicalBaseline} onChange={(v) => setPower({ medicalBaseline: v })}/>
+        <Toggle id="pw-notified" label="Utility contact info is current" detail="So shutoff notices reach a phone that someone answers, by text, call, or TTY." checked={plan.power.utilityNotified} onChange={(v) => setPower({ utilityNotified: v })}/>
+        <Toggle id="pw-backup" label="Backup power source ready" detail="Battery power station, generator (run it outdoors only), or vehicle inverter." checked={plan.power.backupSource} onChange={(v) => setPower({ backupSource: v })}/>
+        <Toggle id="pw-charging" label="Know where to charge away from home" detail="Utilities open Community Resource Centers during shutoffs; many shelters have charging." checked={plan.power.chargingPlan} onChange={(v) => setPower({ chargingPlan: v })}/>
+      </div>
+    </section>
+  </div>;
+}
+
+function MedicationForm({ initial, people, onSave, onCancel }: { initial?: Medication; people: AccessPerson[]; onSave: (m: Medication) => void; onCancel: () => void }) {
+  const [m, setM] = useState<Medication>(() => initial ?? { id: newId(), name: "", personId: OWNER_ID, dose: "", schedule: "", daysOnHand: null, refrigerate: false, critical: false, rxNumber: "", pharmacy: "", prescriber: "" });
+  const set = (change: Partial<Medication>) => setM((x) => ({ ...x, ...change }));
+  return <form className="hh-form access-form" onSubmit={(e) => { e.preventDefault(); if (!tidy(m.name)) return; onSave({ ...m, name: tidy(m.name) }); }}>
+    <label>Medication<input value={m.name} required maxLength={60} placeholder="e.g. Insulin glargine" onChange={(e) => set({ name: e.target.value })}/></label>
+    <label>For<select value={m.personId} onChange={(e) => set({ personId: e.target.value })}>{people.map((p) => <option key={p.id} value={p.id}>{personName(people, p.id)}</option>)}</select></label>
+    <label>Dose<input value={m.dose} maxLength={40} placeholder="e.g. 20 units" onChange={(e) => set({ dose: e.target.value })}/></label>
+    <label>When<input value={m.schedule} maxLength={60} placeholder="e.g. Every night at 9 pm" onChange={(e) => set({ schedule: e.target.value })}/></label>
+    <label>Days of supply on hand<input value={m.daysOnHand ?? ""} inputMode="numeric" maxLength={3} placeholder="e.g. 10" onChange={(e) => { const n = Number.parseInt(e.target.value.replace(/\D/g, ""), 10); set({ daysOnHand: Number.isFinite(n) ? n : null }); }}/></label>
+    <label>Rx number<input value={m.rxNumber} maxLength={30} placeholder="Optional" onChange={(e) => set({ rxNumber: e.target.value })}/></label>
+    <label>Pharmacy<input value={m.pharmacy} maxLength={60} placeholder="Name and phone" onChange={(e) => set({ pharmacy: e.target.value })}/></label>
+    <label>Prescriber<input value={m.prescriber} maxLength={60} placeholder="Name and phone" onChange={(e) => set({ prescriber: e.target.value })}/></label>
+    <label className="acc-check"><input type="checkbox" checked={m.critical} onChange={(e) => set({ critical: e.target.checked })}/>Critical: missing doses is dangerous</label>
+    <label className="acc-check"><input type="checkbox" checked={m.refrigerate} onChange={(e) => set({ refrigerate: e.target.checked })}/>Needs refrigeration</label>
+    <FormActions onCancel={onCancel} submitLabel={initial ? "Save" : "Add medication"}/>
+  </form>;
+}
+
+function VitalMedications({ plan, people, setAccess }: AccessCtx) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const save = (m: Medication) => { setAccess((x) => ({ ...x, medications: x.medications.some((y) => y.id === m.id) ? x.medications.map((y) => (y.id === m.id ? m : y)) : [...x.medications, m] })); setEditing(null); };
+  const remove = (id: string) => setAccess((x) => ({ ...x, medications: x.medications.filter((m) => m.id !== id) }));
+  const meds = [...plan.medications].sort((x, y) => Number(y.critical) - Number(x.critical) || (x.daysOnHand ?? 0) - (y.daysOnHand ?? 0));
+  const checks = MED_CHECKS.filter(([id]) => id !== "cooler" || plan.medications.some((m) => m.refrigerate));
+  const byPerson = people.map((p) => ({ p, meds: plan.medications.filter((m) => m.personId === p.id), access: personAccess(plan, p.id) })).filter((x) => x.meds.length || x.access.medicalNotes);
+  const devicesFor = (id: string) => plan.devices.filter((d) => d.personId === id);
+  return <div className="access-meds">
+    <section className="card access-card no-print">
+      <div className="card-heading"><div><span className="kicker">MEDICATION SUPPLY</span><h3>{meds.length ? `${plural(meds.length, "medication")} in the plan` : "List the medicines your household can't go without"}</h3><p>Keep at least {MED_MIN_DAYS} days on hand, and {MED_GOAL_DAYS} days of critical medicines. Pharmacies near a fire may close for days.</p></div>
+        <div className="access-head-actions"><Button variant="secondary" icon="file" onClick={() => window.print()} disabled={!byPerson.length}>Print medication card</Button><Button onClick={() => setEditing("new")} disabled={editing === "new"}>Add medication</Button></div></div>
+      {editing === "new" && <div className="access-edit"><MedicationForm people={people} onSave={save} onCancel={() => setEditing(null)}/></div>}
+      {meds.length === 0 && editing !== "new" && <EmptyState icon="pill" title="No medications yet" copy="Include prescriptions, inhalers, insulin, and over-the-counter medicines taken every day."/>}
+      <div className="med-list">{meds.map((m) => {
+        if (editing === m.id) return <article key={m.id} className="med-row editing"><MedicationForm initial={m} people={people} onSave={save} onCancel={() => setEditing(null)}/></article>;
+        const goal = m.critical ? MED_GOAL_DAYS : MED_MIN_DAYS, days = m.daysOnHand ?? 0, ok = days >= goal;
+        return <article key={m.id} className={`med-row ${ok ? "" : "short"}`}>
+          <div className="med-main"><b>{m.name}</b><small>{[personName(people, m.personId), m.dose, m.schedule].filter(Boolean).join(" · ")}</small>
+            <div className="med-badges">{m.critical && <Badge tone="orange">CRITICAL</Badge>}{m.refrigerate && <Badge tone="blue">KEEP COLD</Badge>}</div></div>
+          <div className="med-supply"><div className="runtime-label"><span>On hand</span><b>{m.daysOnHand == null ? "Not set" : plural(days, "day")} <small>/ {goal}</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={goal} aria-valuenow={Math.min(days, goal)} aria-label={`${m.name} supply`}><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (days / goal) * 100)}%` }}/></div>
+            {!ok && <small className="med-warn">Ask about an early refill: {goal - days} more {goal - days === 1 ? "day" : "days"} needed.</small>}</div>
+          <div className="person-actions"><button type="button" onClick={() => setEditing(m.id)}>Edit</button><button type="button" className="danger-link" onClick={() => remove(m.id)}>Remove</button></div>
+        </article>;
+      })}</div>
+    </section>
+
+    {plan.medications.length > 0 && <section className="card access-card no-print"><div className="card-heading"><div><span className="kicker">GRAB-AND-GO</span><h3>Medication logistics</h3></div></div>
+      <ul className="access-checklist">{checks.map(([id, label, detail]) => <li key={id}><label><input type="checkbox" checked={!!plan.medChecks[id]} onChange={(e) => setAccess((x) => ({ ...x, medChecks: { ...x.medChecks, [id]: e.target.checked } }))}/><span><b>{label}</b><small>{detail}</small></span></label></li>)}</ul>
+    </section>}
+
+    {/* Printable vital medication card: one block per person, for the go-bag, wallet, or shelter staff. */}
+    <div className="print-only med-print">
+      <h1>Vital medication &amp; equipment card</h1>
+      <p>Printed {new Date().toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" })} from ReadyCA. Show to shelter staff, pharmacists, or emergency responders.</p>
+      {byPerson.map(({ p, meds, access }) => <section key={p.id}>
+        <h2>{p.name}</h2>
+        {access.medicalNotes && <p><b>Allergies &amp; conditions:</b> {access.medicalNotes}</p>}
+        {access.needs.length > 0 && <p><b>Access needs:</b> {access.needs.map((n) => needInfo(n).label).join("; ")}</p>}
+        {meds.length > 0 && <table><thead><tr><th>Medication</th><th>Dose</th><th>When</th><th>Rx #</th><th>Pharmacy</th><th>Prescriber</th></tr></thead>
+          <tbody>{meds.map((m) => <tr key={m.id}><td>{m.name}{m.critical ? " (critical)" : ""}{m.refrigerate ? " (refrigerate)" : ""}</td><td>{m.dose}</td><td>{m.schedule}</td><td>{m.rxNumber}</td><td>{m.pharmacy}</td><td>{m.prescriber}</td></tr>)}</tbody></table>}
+        {devicesFor(p.id).length > 0 && <p><b>Medical equipment:</b> {devicesFor(p.id).map((d) => d.name || d.kind).join("; ")}</p>}
+      </section>)}
+    </div>
+  </div>;
+}
 
 // Accessibility preferences apply to this device (stored locally), and take effect by
 // toggling classes on <html> (see the a11y-* rules in enhancements.css).
@@ -2069,15 +2828,18 @@ function useA11y(): [A11y, (v: A11y) => void] {
 }
 
 function Toggle({ label, detail, checked, onChange, id }: { label: string; detail: string; checked: boolean; onChange: (v: boolean) => void; id: string }) {
-  return <div className="toggle-row"><div><label htmlFor={id}>{label}</label><small>{detail}</small></div><button id={id} type="button" role="switch" aria-checked={checked} className={`switch ${checked ? "on" : ""}`} onClick={() => onChange(!checked)}><span/></button></div>;
+  const { t } = useI18n();
+  return <div className="toggle-row"><div><label htmlFor={id}>{t(label)}</label><small>{t(detail)}</small></div><button id={id} type="button" role="switch" aria-checked={checked} className={`switch ${checked ? "on" : ""}`} onClick={() => onChange(!checked)}><span/></button></div>;
 }
 
 function SettingsSection({ icon, title, copy, children, id }: { icon: IconName; title: string; copy: string; children: ReactNode; id: string }) {
-  return <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}><header><span className="settings-icon"><Icon name={icon}/></span><div><h2 id={`${id}-title`}>{title}</h2><p>{copy}</p></div></header><div className="settings-body">{children}</div></section>;
+  const { t } = useI18n();
+  return <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}><header><span className="settings-icon"><Icon name={icon}/></span><div><h2 id={`${id}-title`}>{t(title)}</h2><p>{t(copy)}</p></div></header><div className="settings-body">{children}</div></section>;
 }
 
 function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
   const user = useCurrentUser();
+  const { t } = useI18n();
   const [name, setName] = useState(user.name === FALLBACK_NAME ? "" : user.name);
   const [status, setStatus] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2086,7 +2848,7 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   useEffect(() => { setName(user.name === FALLBACK_NAME ? "" : user.name); }, [user.name]);
   useEffect(() => { setStatus(null); }, [user.email]);
   if (!user.signedIn) return <SettingsSection id="account" icon="users" title="Account" copy="Sign in to save your household, plans, and progress across devices.">
-    <div className="account-guest"><div className="avatar">{user.initials}</div><div><b>You're browsing as a guest</b><small>The sample household resets when you leave. Sign in or create an account to keep your own plan.</small></div><Button onClick={onSignIn}>Sign in</Button></div>
+    <div className="account-guest"><div className="avatar">{user.initials}</div><div><b>{t("You're browsing as a guest")}</b><small>{t("The sample household resets when you leave. Sign in or create an account to keep your own plan.")}</small></div><Button onClick={onSignIn}>Sign in</Button></div>
   </SettingsSection>;
   const save = async () => {
     const trimmed = name.trim().replace(/\s+/g, " ");
@@ -2100,13 +2862,13 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   return <SettingsSection id="account" icon="users" title="Account" copy="Your name, sign-in email, and password.">
     <form className="account-row" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <div className="avatar">{user.initials}</div>
-      <div className="account-fields"><label>Display name<input value={name} maxLength={60} required placeholder="Your name" onChange={(e) => setName(e.target.value)}/></label><small>Signed in as {user.email}</small>{status && <span className={`auth-message ${status.tone}`}>{status.text}</span>}</div>
-      <button className="btn btn-primary" type="submit" disabled={saving || !name.trim() || name.trim() === user.name}><span>{saving ? "Saving…" : "Save name"}</span></button>
+      <div className="account-fields"><label>{t("Display name")}<input value={name} maxLength={60} required placeholder={t("Your name")} onChange={(e) => setName(e.target.value)}/></label><small>{t("Signed in as {email}", { email: user.email ?? "" })}</small>{status && <span className={`auth-message ${status.tone}`}>{t(status.text)}</span>}</div>
+      <button className="btn btn-primary" type="submit" disabled={saving || !name.trim() || name.trim() === user.name}><span>{t(saving ? "Saving…" : "Save name")}</span></button>
     </form>
     <div className="settings-divider"/>
-    <div className="password-block"><h3>Change password</h3><p>Use at least 8 characters. You'll stay signed in on this device.</p><NewPasswordForm submitLabel="Update password"/></div>
+    <div className="password-block"><h3>{t("Change password")}</h3><p>{t("Use at least 8 characters. You'll stay signed in on this device.")}</p><NewPasswordForm submitLabel={t("Update password")}/></div>
     <div className="settings-divider"/>
-    <div className="settings-inline"><div><b>Sign out</b><small>Your plan stays saved to your account.</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
+    <div className="settings-inline"><div><b>{t("Sign out")}</b><small>{t("Your plan stays saved to your account.")}</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
   </SettingsSection>;
 }
 
@@ -2114,6 +2876,7 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
   const user = useCurrentUser();
   const { profile, update, saveState } = useHousehold();
   const { readiness, go } = useReadiness();
+  const { t, tn, lang, machine } = useI18n();
   const [a11y, setA11y] = useA11y();
   const [notice, setNotice] = useState<string | null>(null);
   const prefs = profile.preferences;
@@ -2122,68 +2885,77 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
 
   // Data export: everything ReadyCA stores about the household, as a JSON file.
   const download = () => {
-    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((t) => t.done).map((t) => ({ id: t.id, title: t.title, doneAt: t.doneAt })) }, household: profile };
+    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((task) => task.done).map((task) => ({ id: task.id, title: task.title, doneAt: task.doneAt })) }, household: profile };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `readyca-household-${todayISO()}.json` });
     document.body.appendChild(a); a.click(); a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    flash("Your data was downloaded.");
+    flash(t("Your data was downloaded."));
   };
   const resetPlan = () => {
-    if (!window.confirm("Reset your Preparedness Plan? Tasks you checked off and your score history will be cleared. Your household details stay.")) return;
+    if (!window.confirm(t("Reset your Preparedness Plan? Tasks you checked off and your score history will be cleared. Your household details stay."))) return;
     update((p) => ({ ...p, plan: { done: {}, history: [] } }));
-    flash("Plan progress was reset.");
+    flash(t("Plan progress was reset."));
   };
   const deleteHousehold = () => {
-    if (!window.confirm(`Delete all household data${user.signedIn ? " saved to your account" : ""}? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone.`)) return;
+    if (!window.confirm(t(user.signedIn ? "Delete all household data saved to your account? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone." : "Delete all household data? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone."))) return;
     update(() => emptyProfile());
-    flash(user.signedIn ? "Household data deleted from your account." : "Sample household cleared.");
+    flash(t(user.signedIn ? "Household data deleted from your account." : "Sample household cleared."));
   };
 
-  return <div className="settings-page"><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your account, location, notifications, accessibility, and your data."/>
+  return <div className="settings-page"><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your language, account, location, notifications, accessibility, data, and see where ReadyCA's guidance comes from."/>
     {notice && <div className="settings-toast" role="status"><Icon name="check" size={15}/>{notice}</div>}
-    <nav className="settings-jump" aria-label="Settings sections">{[["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["privacy", "Data & privacy"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{label}</a>)}</nav>
+    <nav className="settings-jump" aria-label={t("Settings sections")}>{[["language", "Language"], ["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["privacy", "Data & privacy"], ["sources", "Sources"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t(label)}</a>)}</nav>
+
+    <SettingsSection id="language" icon="globe" title="Language" copy="Choose the language for ReadyCA's menus, dashboard, and preparedness plan. Saved on this device.">
+      <div className="lang-row"><div><span className="setting-label">{t("App language")}</span>{lang !== "en" && <small>{machine === "checking" ? t("Checking automatic translation…")
+        : machine === "none" ? t("Automatic translation isn't available in this browser, so some pages, including the AI Readiness Advisor and games, appear in English. Try Google Chrome for full translation.")
+        : <>{t("Menus and key safety messages are translated by hand. Everything else, including the AI Readiness Advisor, games, and maps, is translated automatically and may contain errors.")} {t(machine === "device" ? "Translated on this device; your text isn't sent anywhere." : "Translated by Google Cloud Translation.")}</>}</small>}</div><LanguageSelect variant="full"/></div>
+    </SettingsSection>
 
     <AccountSettings onSignIn={onSignIn} onSignOut={onSignOut}/>
 
-    <SettingsSection id="location" icon="pin" title="Preparedness location" copy={`${locationLong(profile)}. Your county sets local fire risk and fire-season timing.`}>
+    <SettingsSection id="location" icon="pin" title="Preparedness location" copy={t("{place}. Your county sets local fire risk and fire-season timing.", { place: locationLong(profile) })}>
       <LocationForm/>
-      <div className="settings-inline"><div><b>Household</b><small>{plural(1 + profile.members.length, "person")} · {plural(profile.pets.length, "pet")} · {plural(profile.vehicles.length, "vehicle")}</small></div><Button variant="secondary" onClick={() => go("My Household")}>Manage household</Button></div>
+      <div className="settings-inline"><div><b>{t("Household")}</b><small>{tn(1 + profile.members.length, "{n} person", "{n} people")} · {tn(profile.pets.length, "{n} pet", "{n} pets")} · {tn(profile.vehicles.length, "{n} vehicle", "{n} vehicles")}</small></div><Button variant="secondary" onClick={() => go("My Household")}>Manage household</Button></div>
     </SettingsSection>
 
     <SettingsSection id="notifications" icon="bell" title="Emergency notifications" copy="What appears in the bell menu while you use ReadyCA.">
       <Toggle id="pref-fires" label="Fire detections near home" detail="Alert when NASA satellites detect a fire within your chosen distance." checked={prefs.fireAlerts} onChange={(v) => setPref({ fireAlerts: v })}/>
-      {prefs.fireAlerts && <div className="radius-row"><label htmlFor="pref-radius">Alert distance</label><select id="pref-radius" value={prefs.fireRadiusMiles} onChange={(e) => setPref({ fireRadiusMiles: Number(e.target.value) })}>{[10, 25, 50, 100].map((m) => <option key={m} value={m}>Within {m} miles</option>)}</select></div>}
+      {prefs.fireAlerts && <div className="radius-row"><label htmlFor="pref-radius">{t("Alert distance")}</label><select id="pref-radius" value={prefs.fireRadiusMiles} onChange={(e) => setPref({ fireRadiusMiles: Number(e.target.value) })}>{[10, 25, 50, 100].map((m) => <option key={m} value={m}>{t("Within {n} miles", { n: m })}</option>)}</select></div>}
       <Toggle id="pref-plan" label="Plan reminders" detail="Nudges for your highest-impact unfinished tasks." checked={prefs.planReminders} onChange={(v) => setPref({ planReminders: v })}/>
       <Toggle id="pref-season" label="Fire-season reminders" detail="A heads-up two months before your county's fire season." checked={prefs.seasonReminders} onChange={(v) => setPref({ seasonReminders: v })}/>
-      <p className="settings-note"><Icon name="shield" size={14}/> ReadyCA doesn't send texts or emergency alerts. For evacuation orders, <a href="https://calalerts.org/" target="_blank" rel="noreferrer">sign up for your county's official alerts</a>.</p>
+      <p className="settings-note"><Icon name="shield" size={14}/> {t("ReadyCA doesn't send texts or emergency alerts. For evacuation orders,")} <a href="https://calalerts.org/" target="_blank" rel="noreferrer">{t("sign up for your county's official alerts")}</a>.</p>
     </SettingsSection>
 
     <SettingsSection id="accessibility" icon="help" title="Accessibility" copy="Saved on this device.">
-      <div className="toggle-row"><div><span className="setting-label" id="text-size-label">Text size</span><small>Makes text and controls larger throughout the app.</small></div>
-        <div className="segmented small" role="radiogroup" aria-labelledby="text-size-label">{([["standard", "Standard"], ["large", "Large"], ["larger", "Extra large"]] as const).map(([v, l]) => <button key={v} role="radio" aria-checked={a11y.text === v} className={a11y.text === v ? "active" : ""} onClick={() => setA11y({ ...a11y, text: v })}>{l}</button>)}</div></div>
+      <div className="toggle-row"><div><span className="setting-label" id="text-size-label">{t("Text size")}</span><small>{t("Makes text and controls larger throughout the app.")}</small></div>
+        <div className="segmented small" role="radiogroup" aria-labelledby="text-size-label">{([["standard", "Standard"], ["large", "Large"], ["larger", "Extra large"]] as const).map(([v, l]) => <button key={v} role="radio" aria-checked={a11y.text === v} className={a11y.text === v ? "active" : ""} onClick={() => setA11y({ ...a11y, text: v })}>{t(l)}</button>)}</div></div>
       <Toggle id="a11y-motion" label="Reduce motion" detail="Turns off animations and smooth scrolling." checked={a11y.reduceMotion} onChange={(v) => setA11y({ ...a11y, reduceMotion: v })}/>
       <Toggle id="a11y-contrast" label="Higher contrast" detail="Darker text and stronger borders." checked={a11y.highContrast} onChange={(v) => setA11y({ ...a11y, highContrast: v })}/>
+      <div className="settings-inline"><div><b>{t("Evacuation, alerts, and medical needs")}</b><small>{t("Plan ability-based evacuation, multi-sensory alerts, medical equipment, and medications.")}</small></div><Button variant="secondary" icon="access" onClick={() => go("Accessibility")}>Open Accessibility</Button></div>
     </SettingsSection>
 
     <SettingsSection id="privacy" icon="shield" title="Data & privacy" copy="What ReadyCA stores and how to take it with you or remove it.">
       <ul className="privacy-list">
-        <li><b>Your household plan</b> (people, pets, vehicles, contacts, supplies, evacuation plans, and progress) {user.signedIn ? "is saved to your account. Database rules let only you read or change it." : "stays in this browser tab while you explore the sample household."}</li>
-        <li><b>Addresses you search</b> are sent to OpenStreetMap's address and routing services to find places and routes.</li>
-        <li><b>Fire detections</b> come from NASA FIRMS; your location isn't sent there.</li>
-        <li><b>Accessibility and notification read status</b> are stored only on this device.</li>
+        <li><b>{t("Your household plan")}</b> {t(user.signedIn ? "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) is saved to your account. Database rules let only you read or change it." : "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) stays in this browser tab while you explore the sample household.")}</li>
+        <li><b>{t("Addresses you search")}</b> {t("are sent to OpenStreetMap's address and routing services to find places and routes.")}</li>
+        <li><b>{t("Fire detections")}</b> {t("come from NASA FIRMS; your location isn't sent there.")}</li>
+        <li><b>{t("Language, accessibility, and notification read status")}</b> {t("are stored only on this device.")}</li>
       </ul>
       <div className="privacy-actions">
-        <div className="settings-inline"><div><b>Download my data</b><small>A JSON file of everything ReadyCA has about your household.</small></div><Button variant="secondary" icon="download" onClick={download}>Download</Button></div>
-        <div className="settings-inline"><div><b>Reset plan progress</b><small>Clears checked-off tasks and score history. Household details stay.</small></div><Button variant="secondary" onClick={resetPlan}>Reset progress</Button></div>
-        <div className="settings-inline danger"><div><b>Delete household data</b><small>Removes your household plan{user.signedIn ? " from your account" : ""}. Your sign-in stays active.</small></div><Button variant="danger" onClick={deleteHousehold}>Delete data</Button></div>
+        <div className="settings-inline"><div><b>{t("Download my data")}</b><small>{t("A JSON file of everything ReadyCA has about your household.")}</small></div><Button variant="secondary" icon="download" onClick={download}>Download</Button></div>
+        <div className="settings-inline"><div><b>{t("Reset plan progress")}</b><small>{t("Clears checked-off tasks and score history. Household details stay.")}</small></div><Button variant="secondary" onClick={resetPlan}>Reset progress</Button></div>
+        <div className="settings-inline danger"><div><b>{t("Delete household data")}</b><small>{t(user.signedIn ? "Removes your household plan from your account. Your sign-in stays active." : "Removes your household plan. Your sign-in stays active.")}</small></div><Button variant="danger" onClick={deleteHousehold}>Delete data</Button></div>
       </div>
-      {saveState === "error" && <p className="settings-note error">Changes couldn't be saved to your account right now.</p>}
+      {saveState === "error" && <p className="settings-note error">{t("Changes couldn't be saved to your account right now.")}</p>}
     </SettingsSection>
+
+    <SourcesSection/>
   </div>;
 }
 
-function PageTitle({kicker,title,copy}:{kicker:string;title:string;copy:string}){return <section className="page-title"><span className="kicker">{kicker}</span><h1>{title}</h1><p>{copy}</p></section>}
-function Info({label,value}:{label:string;value:string}){return <div className="info-row"><span>{label}</span><b>{value}</b></div>}
+function PageTitle({kicker,title,copy}:{kicker:string;title:string;copy:string}){const{t}=useI18n();return <section className="page-title"><span className="kicker">{t(kicker)}</span><h1>{t(title)}</h1><p>{t(copy)}</p></section>}
+function Info({label,value}:{label:string;value:string}){const{t}=useI18n();return <div className="info-row"><span>{t(label)}</span><b>{t(value)}</b></div>}
 
 export default App;

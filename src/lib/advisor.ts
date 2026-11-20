@@ -1,10 +1,26 @@
-import { ALL_RESOURCES, analyzeHousehold, countyLabel, plural, type HouseholdProfile } from "./household";
+import { ALL_RESOURCES, OWNER_ID, ROLES, analyzeHousehold, countyLabel, plural, savedEvacPlans, type HouseholdProfile } from "./household";
+import type { ProductCatalog } from "./products";
+import { computeReadiness, scoreGain } from "./readiness";
+import { improvementPaths, phrase } from "./paths";
 
-// The Readiness Advisor answers from this curated question bank. Typed questions are
-// matched to the closest entry; nothing is sent to an external AI service.
+// ReadyCA FAQ and personalized household-plan questions for the Readiness Advisor.
+//
+// These answers are built from the user's household profile. Wildfire guidance
+// from CAL FIRE (fire.ca.gov) lives in calfireTopics.ts, and all matching of typed
+// messages happens in advisorEngine.ts; nothing is sent to an external AI service.
+//
+// `related` lists may mix ids from this file with CAL FIRE topic ids ("cf-...");
+// they become the follow-up buttons under an answer.
 
 export type AdvisorAnswer = { paragraphs: string[]; list?: string[]; after?: string[] };
-export type AdvisorContext = { profile: HouseholdProfile; score: number; firstName: string; signedIn: boolean };
+export type AdvisorContext = {
+  profile: HouseholdProfile;
+  score: number;
+  firstName: string;
+  signedIn: boolean;
+  /** Preparedness products from the Home Depot scrape (lib/products.ts); null if they couldn't be loaded. */
+  catalog?: ProductCatalog | null;
+};
 export type AdvisorQuestion = {
   id: string;
   question: string;
@@ -20,13 +36,13 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   // ---- Frequently asked questions ------------------------------------------
   {
     id: "what-is", category: "About ReadyCA", question: "What is ReadyCA?",
-    keywords: ["what is readyca", "about", "platform", "app", "what does readyca do"],
+    keywords: ["what is readyca", "about readyca", "this platform", "this app", "what does readyca do"],
     related: ["score-calc", "official", "personalize"],
     answer: () => ({ paragraphs: ["ReadyCA is a wildfire preparedness platform designed to help California residents assess their household readiness, identify preparedness gaps, plan evacuations, track emergency resources, and receive personalized preparedness recommendations."] }),
   },
   {
     id: "score-calc", category: "About ReadyCA", question: "How is my Readiness Score calculated?",
-    keywords: ["score calculated", "readiness score", "how is score", "calculate", "framework", "points"],
+    keywords: ["score calculated", "readiness score", "how is score", "my score", "calculate", "framework", "points"],
     related: ["score-change", "first", "personalize"],
     answer: ({ score }) => ({
       paragraphs: ["Your Readiness Score is calculated using a transparent preparedness framework based on:"],
@@ -43,13 +59,13 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   {
     id: "predict", category: "About ReadyCA", question: "Does ReadyCA predict whether I will be affected by a wildfire?",
     keywords: ["predict", "prediction", "will i be affected", "forecast", "will a fire", "chance"],
-    related: ["official", "what-is"],
+    related: ["official", "cf-seasonal-outlook", "what-is"],
     answer: () => ({ paragraphs: ["No.", "ReadyCA does not predict future wildfire events or individual outcomes. The platform provides preparedness guidance, risk information, and planning tools to help users make informed decisions and improve readiness."] }),
   },
   {
     id: "official", category: "About ReadyCA", question: "Is ReadyCA an official emergency alert system?",
     keywords: ["official", "alert system", "emergency alert", "evacuation order", "notification", "replace"],
-    related: ["predict", "what-is"],
+    related: ["cf-alerts", "predict", "what-is"],
     answer: ({ profile }) => ({ paragraphs: ["No.", "ReadyCA is an educational and preparedness platform. It is not a replacement for official emergency notifications or evacuation orders.", `Always follow instructions from local authorities, emergency management agencies, CAL FIRE, and first responders during an emergency.${profile.location.county ? ` Sign up for ${countyLabel(profile)}'s official emergency alerts so you receive orders directly.` : ""}`] }),
   },
   {
@@ -104,7 +120,7 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   {
     id: "review", category: "About ReadyCA", question: "How often should I review my preparedness information?",
     keywords: ["how often", "review", "update", "check again", "when should i", "frequency"],
-    related: ["missing", "score-change"],
+    related: ["missing", "cf-season-declarations", "score-change"],
     answer: () => ({
       paragraphs: ["ReadyCA recommends reviewing your information every 3–6 months and whenever major household changes occur, such as:"],
       list: ["Moving", "Adding family members", "Acquiring pets", "Vehicle changes", "Medical changes", "Seasonal wildfire risk increases"],
@@ -112,24 +128,95 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   },
 
   // ---- Personalized plan questions -----------------------------------------
+  // These read the same model as the Preparedness Plan: its To do (improvement paths from
+  // lib/paths.ts) and its Plan (routes, meeting point, contacts, roles).
+  {
+    id: "paths", category: "Your plan", question: "Which area should I improve first?",
+    keywords: ["improve", "improvement", "which area", "focus on", "work on", "path", "paths", "to do", "todo", "to-do", "weakest", "biggest gap", "recommend", "recommendation", "suggest"],
+    related: ["first", "plan-summary", "pack"],
+    answer: ({ profile }) => {
+      const r = computeReadiness(profile);
+      const paths = improvementPaths(profile, r);
+      const top = paths.find((p) => p.recommended);
+      if (!top) return { paragraphs: ["All five improvement paths are complete. Review your plan before each fire season and whenever your household changes."] };
+      const rest = paths.filter((p) => p !== top);
+      return {
+        paragraphs: [`I recommend starting with “${top.title}” (${top.pct}% done). ${phrase(top.reasons[0])}`, "Your next steps on that path:"],
+        list: top.tasks.filter((t) => !t.done).slice(0, 3).map((t) => `${t.title} (+${scoreGain(r, t)} pts, about ${t.time})`),
+        after: [
+          `Your other paths, in order: ${rest.map((p) => `${p.title} (${p.status === "done" ? "done" : `${p.pct}%`})`).join(" · ")}.`,
+          "Open Preparedness Plan → To do to see every path and check tasks off.",
+        ],
+      };
+    },
+  },
+  {
+    id: "plan-summary", category: "Your plan", question: "What's in our evacuation plan?",
+    keywords: ["my plan", "our plan", "the plan", "evacuation plan", "where do we go", "where will we go", "where should we go", "destination", "meeting point", "summarize", "summary", "what is in my plan", "routes"],
+    related: ["contacts", "roles", "paths"],
+    answer: ({ profile }) => {
+      const plans = savedEvacPlans(profile.evacuation);
+      const outOfArea = profile.contacts.find((c) => c.kind === "Out-of-area contact");
+      const assigned = ROLES.filter((role) => profile.roles[role]).length;
+      const list = [
+        ...plans.map((p) => `${p.name}: ${p.destination!.label.split(",")[0]}, ${p.primary!.miles} mi via ${p.primary!.roads.slice(0, 2).join(", ") || "local roads"}${p.backup ? `, with a ${p.backup.miles} mi backup route` : ", no separate backup route"}`),
+        `Meeting point: ${profile.meetingPoint.trim() || "not set yet"}`,
+        `Out-of-area contact: ${outOfArea ? `${outOfArea.name}${outOfArea.detail ? ` (${outOfArea.detail})` : ""}` : "not added yet"}`,
+        `Emergency roles: ${assigned} of ${ROLES.length} assigned`,
+      ];
+      return {
+        paragraphs: [plans.length ? `Your plan has ${plural(plans.length, "saved destination")}:` : "You haven't saved an evacuation route yet. Here's what your plan has so far:"],
+        list,
+        after: [plans.length ? "The full plan, with turn-by-turn directions, is under Preparedness Plan → Plan. Print a copy for your go-bag." : "Save a destination with two routes on the Evacuation page; it's the highest-impact task in your plan."],
+      };
+    },
+  },
+  {
+    id: "contacts", category: "Your plan", question: "Who do we contact in an emergency?",
+    keywords: ["contact", "contacts", "who do we call", "who to call", "who should we call", "emergency contact", "out of area", "phone numbers"],
+    related: ["plan-summary", "roles", "paths"],
+    answer: ({ profile }) => {
+      const hasOut = profile.contacts.some((c) => c.kind === "Out-of-area contact");
+      return {
+        paragraphs: ["In a life-threatening emergency, call 911 first. " + (profile.contacts.length ? "Your plan lists:" : "Your plan doesn't have any contacts yet.")],
+        list: profile.contacts.length ? profile.contacts.map((c) => `${c.name} (${c.kind})${c.detail ? `: ${c.detail}` : ""}`) : undefined,
+        after: [hasOut ? "Text your out-of-area contact once you're safe; texts often get through when calls don't." : "Add an out-of-area contact under My Household → Communication. Local lines often jam during a regional emergency, but long-distance calls and texts get through."],
+      };
+    },
+  },
+  {
+    id: "roles", category: "Your plan", question: "Who does what when we evacuate?",
+    keywords: ["roles", "role", "who does what", "responsible", "responsibilities", "assign", "assigned", "jobs"],
+    related: ["plan-summary", "contacts", "pets"],
+    answer: ({ profile, firstName }) => {
+      const name = (id: string) => id === OWNER_ID ? `${firstName || "You"} (you)` : profile.members.find((m) => m.id === id)?.name ?? "someone no longer in the household";
+      const open = ROLES.filter((role) => !profile.roles[role]);
+      return {
+        paragraphs: ["Here's who handles what in your plan:"],
+        list: ROLES.map((role) => `${role}: ${profile.roles[role] ? name(profile.roles[role]) : "unassigned"}`),
+        after: [open.length ? `Assign ${plural(open.length, "open role")} under My Household so nothing is forgotten when you leave fast.` : "Every role is assigned. Go over them together before fire season."],
+      };
+    },
+  },
   {
     id: "first", category: "Your plan", question: "What should I do first?",
     keywords: ["do first", "start", "priority", "where do i begin", "next step", "most important", "top"],
-    related: ["missing", "score-change", "pack"],
+    related: ["paths", "missing", "cf-ready-overview", "pack"],
     answer: ({ profile }) => {
-      const gaps = analyzeHousehold(profile).gaps;
-      if (!gaps.length) return { paragraphs: ["Your household profile has no open gaps. Review supplies and practice your evacuation route every 3–6 months."] };
+      const r = computeReadiness(profile);
+      const top = improvementPaths(profile, r).find((p) => p.recommended);
+      if (!top || !r.next.length) return { paragraphs: ["Your plan has no open tasks. Review supplies and practice your evacuation route every 3–6 months."] };
       return {
-        paragraphs: ["Based on your household profile, these are your highest-impact next steps:"],
-        list: gaps.slice(0, 3).map((g) => `${g.title}${g.points ? ` (+${g.points} pts)` : ""}: ${g.copy}`),
-        after: ["Complete these before lower-priority tasks."],
+        paragraphs: [`Start with “${top.title}”. ${phrase(top.reasons[0])} These are the highest-impact steps there:`],
+        list: top.tasks.filter((t) => !t.done).slice(0, 3).map((t) => `${t.title} (+${scoreGain(r, t)} pts): ${t.why}`),
+        after: [r.nextLevel?.tasks.length ? `Finishing ${plural(r.nextLevel.tasks.length, "task")} gets you to ${r.nextLevel.label.toLowerCase()}.` : "Complete these before lower-priority tasks."],
       };
     },
   },
   {
     id: "children", category: "Your plan", question: "How can I prepare my children?",
     keywords: ["children", "kids", "child", "son", "daughter", "school"],
-    related: ["pack", "why-ask"],
+    related: ["pack", "cf-links-education", "why-ask"],
     answer: ({ profile }) => {
       const kids = profile.members.filter((m) => m.type === "Child");
       return {
@@ -142,7 +229,7 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   {
     id: "pets", category: "Your plan", question: "How do I prepare my pets?",
     keywords: ["pet", "pets", "dog", "cat", "animal", "carrier"],
-    related: ["pack", "why-ask"],
+    related: ["cf-pets-evac", "pack", "why-ask"],
     answer: ({ profile }) => {
       const notReady = profile.pets.filter((p) => !Object.values(p.checks).every(Boolean));
       return {
@@ -156,7 +243,7 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
   {
     id: "pack", category: "Your plan", question: "What should I pack before evacuation?",
     keywords: ["pack", "go bag", "go-bag", "bring", "take with", "kit", "what to take"],
-    related: ["missing", "pets", "children"],
+    related: ["cf-go", "cf-supply-kit", "missing", "pets"],
     answer: ({ profile }) => ({
       paragraphs: ["Start with these essentials for every person:"],
       list: [
@@ -174,23 +261,3 @@ export const ADVISOR_QUESTIONS: AdvisorQuestion[] = [
 ];
 
 export const QUESTION_BY_ID = Object.fromEntries(ADVISOR_QUESTIONS.map((q) => [q.id, q]));
-
-const STOP = new Set(["the", "a", "an", "i", "my", "is", "do", "does", "how", "what", "to", "of", "for", "and", "or", "in", "on", "can", "should", "me", "be", "am", "are", "it", "you", "with", "will", "if"]);
-const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/).filter((w) => w && !STOP.has(w));
-
-/** Find the preset question closest to free text. Returns null when nothing is a reasonable match. */
-export function matchQuestion(text: string): AdvisorQuestion | null {
-  const input = text.toLowerCase();
-  const inputWords = new Set(words(text));
-  if (inputWords.size === 0) return null;
-  let best: AdvisorQuestion | null = null;
-  let bestScore = 0;
-  for (const q of ADVISOR_QUESTIONS) {
-    let score = 0;
-    // Whole-word/phrase matches only, so "kit" doesn't match "kitchen".
-    for (const k of q.keywords) if (new RegExp(`\\b${k.replace(/[-]/g, "\\-")}s?\\b`).test(input)) score += 3 * k.split(" ").length;
-    for (const w of words(q.question)) if (inputWords.has(w) || inputWords.has(w.replace(/s$/, ""))) score += 1;
-    if (score > bestScore) { bestScore = score; best = q; }
-  }
-  return bestScore >= 3 ? best : null;
-}
