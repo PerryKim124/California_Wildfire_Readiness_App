@@ -9,6 +9,18 @@
 export type AbilityNeed = "wheelchair" | "mobility" | "blind" | "deaf" | "cognitive" | "speech" | "oxygen" | "power" | "serviceAnimal" | "sensory";
 export type TransportMode = "" | "household" | "accessible" | "paratransit" | "neighbor" | "self";
 
+// CHANGE 1: The person's emergency caregiver, who can be emailed. It is separate from the
+// free-text helper / backupHelper fields, which stay as they were. notifiedAt/notifiedEmail
+// only drive the status shown on the page: the server keeps its own record and never trusts these.
+export type Caregiver = {
+  name: string;
+  relationship: string;
+  email: string;
+  /** When the caregiver was last emailed (ISO 8601), and the address it went to. */
+  notifiedAt: string | null;
+  notifiedEmail: string;
+};
+
 /** One person's ability-based evacuation profile. Keyed by member id (OWNER_ID for the account holder). */
 export type PersonAccess = {
   needs: AbilityNeed[];
@@ -22,7 +34,12 @@ export type PersonAccess = {
   notes: string;
   /** Last date the person practiced their evacuation (ISO date). */
   practicedAt: string | null;
+  caregiver: Caregiver;
 };
+
+// CHANGE 2: The shape of a partial edit. The caregiver can be partial too, so changing
+// only the email is a valid edit that says nothing about the other caregiver fields.
+export type PersonAccessPatch = Partial<Omit<PersonAccess, "caregiver">> & { caregiver?: Partial<Caregiver> };
 
 export type DeviceKind =
   | "Oxygen concentrator" | "Oxygen tanks" | "CPAP / BiPAP" | "Power wheelchair / scooter" | "Manual wheelchair" | "Walker / cane"
@@ -72,7 +89,8 @@ export type AccessPlan = {
   medChecks: Record<string, boolean>;
 };
 
-export const emptyPersonAccess = (): PersonAccess => ({ needs: [], transport: "", helper: "", backupHelper: "", leaveAt: "warning", medicalNotes: "", notes: "", practicedAt: null });
+export const emptyCaregiver = (): Caregiver => ({ name: "", relationship: "", email: "", notifiedAt: null, notifiedEmail: "" });
+export const emptyPersonAccess = (): PersonAccess => ({ needs: [], transport: "", helper: "", backupHelper: "", leaveAt: "warning", medicalNotes: "", notes: "", practicedAt: null, caregiver: emptyCaregiver() });
 export const emptyAccessPlan = (): AccessPlan => ({ people: {}, channels: {}, devices: [], medications: [], power: { medicalBaseline: false, utilityNotified: false, backupSource: false, chargingPlan: false }, medChecks: {} });
 
 // ---- catalogs ----------------------------------------------------------------
@@ -191,8 +209,23 @@ const DAY = 86_400_000;
 export const isStale = (iso: string | null, days = 180) => !iso || Date.now() - Date.parse(iso) > days * DAY;
 
 export function personAccess(plan: AccessPlan, id: string): PersonAccess {
-  return { ...emptyPersonAccess(), ...(plan.people[id] ?? {}) };
+  // CHANGE 3: Fill in the caregiver separately, because the outer spread would replace the
+  // whole nested object and leave gaps in a partly filled one.
+  const saved: Partial<PersonAccess> = plan.people[id] ?? {};
+  return { ...emptyPersonAccess(), ...saved, caregiver: { ...emptyCaregiver(), ...(saved.caregiver ?? {}) } };
 }
+
+// CHANGE 4: Deep merge for edits to one person. A shallow spread of { caregiver: { email } }
+// would erase the caregiver's name and relationship; this keeps every field not being edited.
+export function patchPersonAccess(plan: AccessPlan, id: string, change: PersonAccessPatch): AccessPlan {
+  const current = personAccess(plan, id);
+  return { ...plan, people: { ...plan.people, [id]: { ...current, ...change, caregiver: { ...current.caregiver, ...(change.caregiver ?? {}) } } } };
+}
+
+// CHANGE 5: Address checks for the page. Same rule as the caregiver-alert Edge Function, which
+// is the one that decides; here it only avoids a pointless request.
+export const isEmail = (v: string) => v.trim().length <= 254 && /^[^\s@<>(),;:"\\[\]]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v.trim());
+export const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function analyzeAccess(plan: AccessPlan, people: AccessPerson[]): AccessAnalysis {
   const gaps: AccessGap[] = [];
@@ -272,6 +305,18 @@ const flags = (v: unknown): Record<string, boolean> => (v && typeof v === "objec
 const NEED_IDS = new Set(NEEDS.map((n) => n.id));
 const KINDS = new Set(DEVICES.map((d) => d.kind));
 
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+// CHANGE 6: Lazy normalization for the caregiver. Profiles saved before this feature have no
+// caregiver, so they get an empty one when read; no database backfill is needed.
+function normalizeCaregiver(raw: unknown): Caregiver {
+  const c = obj(raw);
+  return { ...c, name: str(c.name), relationship: str(c.relationship), email: str(c.email), notifiedAt: typeof c.notifiedAt === "string" ? c.notifiedAt : null, notifiedEmail: str(c.notifiedEmail) };
+}
+
+// CHANGE 7: Every object below starts from what was saved ("...r", "...p", "...d", "...m") and
+// then cleans the fields this version knows. Rebuilding from a fixed list used to drop
+// unrecognized fields, and the next autosave erased them from the database.
 export function normalizeAccess(raw: unknown): AccessPlan {
   const base = emptyAccessPlan();
   if (!raw || typeof raw !== "object") return base;
@@ -281,28 +326,33 @@ export function normalizeAccess(raw: unknown): AccessPlan {
     if (!v || typeof v !== "object") continue;
     const p = v as Record<string, unknown>;
     people[id] = {
+      ...p,
       needs: Array.isArray(p.needs) ? p.needs.filter((n): n is AbilityNeed => NEED_IDS.has(n as AbilityNeed)) : [],
       transport: TRANSPORT.some(([m]) => m === p.transport) ? (p.transport as TransportMode) : "",
       helper: str(p.helper), backupHelper: str(p.backupHelper),
       leaveAt: p.leaveAt === "order" ? "order" : "warning",
       medicalNotes: str(p.medicalNotes), notes: str(p.notes),
       practicedAt: typeof p.practicedAt === "string" ? p.practicedAt : null,
+      caregiver: normalizeCaregiver(p.caregiver),
     };
   }
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
   return {
+    ...r,
     people,
     channels: flags(r.channels),
     devices: list(r.devices).map((d) => ({
+      ...d,
       id: str(d.id) || Math.random().toString(36).slice(2), kind: KINDS.has(d.kind as DeviceKind) ? (d.kind as DeviceKind) : "Other", name: str(d.name), personId: str(d.personId),
       powered: Boolean(d.powered), backupHours: num(d.backupHours), backupPower: str(d.backupPower), portable: d.portable !== false, location: str(d.location),
       checkedAt: typeof d.checkedAt === "string" ? d.checkedAt : null,
     })),
     medications: list(r.medications).map((m) => ({
+      ...m,
       id: str(m.id) || Math.random().toString(36).slice(2), name: str(m.name), personId: str(m.personId), dose: str(m.dose), schedule: str(m.schedule),
       daysOnHand: num(m.daysOnHand), refrigerate: Boolean(m.refrigerate), critical: Boolean(m.critical), rxNumber: str(m.rxNumber), pharmacy: str(m.pharmacy), prescriber: str(m.prescriber),
     })),
-    power: { ...base.power, ...flags(r.power) },
+    power: { ...obj(r.power), ...base.power, ...flags(r.power) },
     medChecks: flags(r.medChecks),
   };
 }

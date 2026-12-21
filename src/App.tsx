@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Session } from "@supabase/supabase-js";
+import { FunctionsHttpError, type Session } from "@supabase/supabase-js";
 import { supabase, loadProgress, saveProgress } from "./lib/supabase";
 import { CurrentUserContext, FALLBACK_NAME, possessive, useCurrentUser, userFromSession } from "./lib/currentUser";
 import {
@@ -26,7 +26,7 @@ import MapBoundary from "./MapBoundary";
 import { getCaliforniaFires, type FireDetection } from "./lib/firms";
 import { describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
 import { LANGUAGES, activeLocale, useI18n, useTranslatedChildren, type Lang } from "./lib/i18n";
-import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isStale, needInfo, personAccess, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type DeviceKind, type MedicalDevice, type Medication, type PersonAccess, type TransportMode } from "./lib/accessibility";
+import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
 import "./enhancements.css";
 import "./accessibility.css";
 
@@ -191,12 +191,39 @@ function App() {
     if (plan) updateHousehold((p) => ({ ...p, plan }));
   }, [readiness]);
 
+  // CHANGE 13: Saves run one at a time, in order. Without this, a slow autosave could finish
+  // after a newer save and put the old caregiver address back.
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const queueSave = (id: string, profile: HouseholdProfile): Promise<string | null> => {
+    const run = saveQueue.current.then(() => saveHousehold(id, profile)).catch((e) => (e instanceof Error ? e.message : "Unexpected error"));
+    saveQueue.current = run;
+    return run;
+  };
+
   const flushHousehold = async () => {
     const pending = pendingSave.current;
     if (!pending) return;
     pendingSave.current = null;
-    const error = await saveHousehold(pending.userId, pending.profile);
+    const error = await queueSave(pending.userId, pending.profile);
     if (householdOwner.current === pending.userId) { setSaveError(error); setSaveState(error ? "error" : "saved"); }
+  };
+
+  // CHANGE 14: Save the newest edits immediately and report whether it worked. It always
+  // writes, even if autosave seems done, because an earlier autosave may have failed. A failed
+  // save is put back in line so signing out still tries again.
+  const latestHousehold = useRef(household);
+  latestHousehold.current = household;
+  const saveNow = async (): Promise<string | null> => {
+    if (!userId) return "Sign in to save your household.";
+    if (householdOwner.current !== userId) return "Your household hasn't loaded, so changes can't be saved. Refresh the page and try again.";
+    const profile = latestHousehold.current;
+    pendingSave.current = null; setSaveState("saving");
+    const error = await queueSave(userId, profile);
+    if (householdOwner.current === userId) {
+      if (error && !pendingSave.current) pendingSave.current = { userId, profile };
+      setSaveError(error); setSaveState(error ? "error" : "saved");
+    }
+    return error;
   };
 
   // Save household edits shortly after they happen (debounced so typing doesn't spam the database).
@@ -288,7 +315,7 @@ function App() {
 
   const openAuth = (mode: "signin" | "signup") => { setAuthMode(mode); setEntry("auth"); };
 
-  const householdContext = { profile: household, update: updateHousehold, saveState, saveError };
+  const householdContext = { profile: household, update: updateHousehold, saveState, saveError, saveNow };
   const readinessContext = { readiness, score, setTaskDone, go, planTab, setPlanTab };
   const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider>;
 
@@ -2501,9 +2528,9 @@ function SensoryAlertHost() {
   </div>;
 }
 
-type AccessTab = "Overview" | "Evacuation" | "Alerts" | "Equipment" | "Medications";
+type AccessTab = "Overview" | "Evacuation" | "Caregiver" | "Alerts" | "Equipment" | "Medications";
 const ACCESS_TABS: [AccessTab, string, IconName][] = [
-  ["Overview", "Overview", "grid"], ["Evacuation", "Ability-based evacuation", "route"], ["Alerts", "Multi-sensory alerts", "bell"],
+  ["Overview", "Overview", "grid"], ["Evacuation", "Ability-based evacuation", "route"], ["Caregiver", "Caregiver", "users"], ["Alerts", "Multi-sensory alerts", "bell"],
   ["Equipment", "Medical equipment", "plug"], ["Medications", "Vital medications", "pill"],
 ];
 type AccessCtx = { plan: AccessPlan; people: AccessPerson[]; a: AccessAnalysis; setAccess: (change: (x: AccessPlan) => AccessPlan) => void; setTab: (t: AccessTab) => void };
@@ -2525,7 +2552,7 @@ function Accessibility({ onSignIn }: { onSignIn: () => void }) {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const setAccess = (change: (x: AccessPlan) => AccessPlan) => update((p) => ({ ...p, access: change(p.access) }));
   const ctx: AccessCtx = { plan, people, a, setAccess, setTab };
-  const scoreOf: Record<AccessTab, number | null> = { Overview: null, Evacuation: a.evacuation, Alerts: a.alerts, Equipment: a.equipment, Medications: a.medications };
+  const scoreOf: Record<AccessTab, number | null> = { Overview: null, Evacuation: a.evacuation, Caregiver: null, Alerts: a.alerts, Equipment: a.equipment, Medications: a.medications };
   // Arrow keys move between tabs (WAI-ARIA tabs pattern).
   const onTabKey = (e: React.KeyboardEvent, i: number) => {
     const n = ACCESS_TABS.length;
@@ -2546,6 +2573,7 @@ function Accessibility({ onSignIn }: { onSignIn: () => void }) {
     <div id="access-panel" role="tabpanel" aria-labelledby={`access-tab-${tab}`}>
       {tab === "Overview" && <AccessOverview {...ctx}/>}
       {tab === "Evacuation" && <AbilityEvacuation {...ctx}/>}
+      {tab === "Caregiver" && <CaregiverTab {...ctx}/>}
       {tab === "Alerts" && <SensoryAlerts {...ctx}/>}
       {tab === "Equipment" && <MedicalEquipment {...ctx}/>}
       {tab === "Medications" && <VitalMedications {...ctx}/>}
@@ -2585,7 +2613,8 @@ function AbilityEvacuation({ plan, people, a, setAccess }: AccessCtx) {
   const [selected, setSelected] = useState(() => a.withNeeds[0]?.id ?? people.find((p) => p.supportNeeds.trim())?.id ?? OWNER_ID);
   const person = people.find((p) => p.id === selected) ?? people[0];
   const pa = personAccess(plan, person.id);
-  const setPerson = (change: Partial<PersonAccess>) => setAccess((x) => ({ ...x, people: { ...x.people, [person.id]: { ...personAccess(x, person.id), ...change } } }));
+  // CHANGE 15: Edits use the deep merge, so changing one caregiver field keeps the others.
+  const setPerson = (change: PersonAccessPatch) => setAccess((x) => patchPersonAccess(x, person.id, change));
   const toggleNeed = (n: AbilityNeed) => setPerson({ needs: pa.needs.includes(n) ? pa.needs.filter((x) => x !== n) : [...pa.needs, n] });
   const suggested = suggestNeeds(person.supportNeeds).filter((n) => !pa.needs.includes(n));
   const others = people.filter((p) => p.id !== person.id);
@@ -2645,6 +2674,90 @@ function AbilityEvacuation({ plan, people, a, setAccess }: AccessCtx) {
       <ol className="access-order">{order.map((p) => { const x = personAccess(plan, p.id); return <li key={p.id}><b>{personName(people, p.id)}</b><span>{x.needs.map((n) => needInfo(n).short).join(", ")}</span><span>{x.helper ? `Helper: ${personName(people, x.helper) || x.helper}` : "No helper"}</span><strong>~{a.leadMinutes(p.id)} min</strong></li>; })}</ol>
     </section>}
   </div>;
+}
+
+// CHANGE 16: The Caregiver tab. Choose who needs a caregiver, then fill in the card for them.
+// It opens on the person most likely to need one: someone with access needs, then an older adult.
+function CaregiverTab({ plan, people, a, setAccess }: AccessCtx) {
+  const { profile } = useHousehold();
+  const [selected, setSelected] = useState(() => a.withNeeds[0]?.id ?? profile.members.find((m) => m.type === "Older adult")?.id ?? OWNER_ID);
+  const person = people.find((p) => p.id === selected) ?? people[0];
+  return <div className="access-evac">
+    <div className="access-people" role="group" aria-label="Choose who needs a caregiver">{people.map((p) => {
+      const c = personAccess(plan, p.id).caregiver;
+      return <button type="button" key={p.id} aria-pressed={person.id === p.id} className={person.id === p.id ? "active" : ""} onClick={() => setSelected(p.id)}>
+        <span className="access-avatar">{initials(p.name)}</span><span><b>{personName(people, p.id)}</b><small>{c.name.trim() || c.email.trim() ? `Caregiver: ${c.name.trim() || c.email.trim()}` : "No caregiver yet"}</small></span>
+      </button>;
+    })}</div>
+    {/* The key gives each person a fresh card, so one person's result never shows on another's. */}
+    <CaregiverAlerts key={person.id} personId={person.id} personLabel={personName(people, person.id)} caregiver={personAccess(plan, person.id).caregiver} setAccess={setAccess}/>
+  </div>;
+}
+
+// CHANGE 17: Ask the caregiver-alert Edge Function to email a caregiver. Only the person's id is
+// sent; the server looks up the address in the saved profile. Throws with the server's message.
+type CaregiverSendResult = { status: "sent" | "already_sent" | "in_progress"; sentAt: string | null; message: string };
+async function emailCaregiver(personId: string): Promise<CaregiverSendResult> {
+  if (!supabase) throw new Error("Email isn't available because this site isn't connected to an account service.");
+  const { data, error } = await supabase.functions.invoke("caregiver-alert", { body: { personId }, timeout: 30_000 });
+  if (!error) {
+    if (!data || typeof data.message !== "string") throw new Error("The email service returned an unexpected response.");
+    return data as CaregiverSendResult;
+  }
+  if (error instanceof FunctionsHttpError) {
+    const response = error.context as Response;
+    const body = await response.json().catch(() => null);
+    if (response.status === 404 && body?.code === "NOT_FOUND") throw new Error("Caregiver email isn't set up yet: the caregiver-alert function hasn't been deployed.");
+    throw new Error(body?.error ?? body?.message ?? `The email request failed (HTTP ${response.status}).`);
+  }
+  throw new Error("Couldn't reach the email service. Check your connection and try again.");
+}
+
+// CHANGE 18: The "Caregiver Alerts" card: who the caregiver is, whether they've been emailed,
+// and the button that emails them.
+function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { personId: string; personLabel: string; caregiver: Caregiver; setAccess: AccessCtx["setAccess"] }) {
+  const user = useCurrentUser();
+  const { saveNow } = useHousehold();
+  const [sending, setSending] = useState(false);
+  const busy = useRef(false); // blocks a second click before the disabled button is drawn
+  const [result, setResult] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const edit = (change: Partial<Caregiver>) => { setResult(null); setAccess((x) => patchPersonAccess(x, personId, { caregiver: change })); };
+  const email = caregiver.email.trim();
+  const valid = isEmail(email);
+  // The status belongs to the address that was emailed, so changing the address resets it.
+  const notifiedAt = caregiver.notifiedAt && email && sameEmail(email, caregiver.notifiedEmail) ? caregiver.notifiedAt : null;
+  const status = sending ? "Sending…" : notifiedAt ? `Emailed ${new Date(notifiedAt).toLocaleDateString(activeLocale, { month: "short", day: "numeric" })}` : "Not notified yet";
+
+  const send = async () => {
+    if (busy.current || !valid || !user.signedIn) return;
+    busy.current = true; setSending(true); setResult(null);
+    try {
+      // Save first and stop if it fails: the server emails the address in the saved profile.
+      const saveError = await saveNow();
+      if (saveError) throw new Error(`Your latest changes couldn't be saved, so no email was sent. ${saveError}`);
+      const sent = await emailCaregiver(personId);
+      if (sent.sentAt) setAccess((x) => {
+        // Skip if the address (or the account) changed while the request was running.
+        if (!sameEmail(personAccess(x, personId).caregiver.email, email)) return x;
+        return patchPersonAccess(x, personId, { caregiver: { notifiedAt: sent.sentAt, notifiedEmail: email } });
+      });
+      setResult({ tone: "ok", text: sent.message });
+    } catch (e) {
+      setResult({ tone: "error", text: e instanceof Error ? e.message : "The email couldn't be sent. Please try again." });
+    } finally { busy.current = false; setSending(false); }
+  };
+
+  return <section className="card access-card">
+    <div className="card-heading"><div><span className="kicker">CAREGIVER ALERTS</span><h3>Caregiver for {personLabel}</h3><p>Optional. Choose someone to help in an emergency, and let them know by email. The email never includes medical notes, medications, or an address.</p></div></div>
+    <div className="hh-form access-form">
+      <label>Caregiver name<input value={caregiver.name} maxLength={60} autoComplete="off" placeholder="e.g. Maria Lopez" onChange={(e) => edit({ name: e.target.value })}/></label>
+      <label>Relationship<input value={caregiver.relationship} maxLength={60} autoComplete="off" placeholder="e.g. Daughter, neighbor" onChange={(e) => edit({ relationship: e.target.value })}/></label>
+      <label className="hh-wide">Caregiver email<input type="email" value={caregiver.email} maxLength={254} autoComplete="off" placeholder="name@example.com" aria-invalid={email !== "" && !valid} onChange={(e) => edit({ email: e.target.value })}/></label>
+    </div>
+    <div className="settings-inline"><div><b>{status}</b><small>{!user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll be told they're the caregiver, and can reply to your account email."}</small></div>
+      <Button icon="bell" disabled={sending || !valid || !user.signedIn} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
+    <div role="status" aria-live="polite">{result && <p className={`settings-note ${result.tone === "error" ? "error" : ""}`}><Icon name={result.tone === "error" ? "close" : "check"} size={14}/> {result.text}</p>}</div>
+  </section>;
 }
 
 function SensoryAlerts({ plan, people, setAccess }: AccessCtx) {
@@ -2941,6 +3054,8 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
         <li><b>{t("Your household plan")}</b> {t(user.signedIn ? "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) is saved to your account. Database rules let only you read or change it." : "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) stays in this browser tab while you explore the sample household.")}</li>
         <li><b>{t("Addresses you search")}</b> {t("are sent to OpenStreetMap's address and routing services to find places and routes.")}</li>
         <li><b>{t("Fire detections")}</b> {t("come from NASA FIRMS; your location isn't sent there.")}</li>
+        {/* CHANGE 19: Tell people which details leave ReadyCA when they email a caregiver. */}
+        <li><b>{t("Caregiver emails")}</b> {t("are sent through Resend only when you press Email caregiver. Resend receives the caregiver's name and email, your name and account email, and the name of the person they're helping.")}</li>
         <li><b>{t("Language, accessibility, and notification read status")}</b> {t("are stored only on this device.")}</li>
       </ul>
       <div className="privacy-actions">

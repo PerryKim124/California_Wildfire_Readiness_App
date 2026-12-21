@@ -215,7 +215,9 @@ const isPlace = (v: unknown): v is MapPlace => !!v && typeof v === "object" && N
 function normalizeRoute(v: unknown): SavedRoute | null {
   if (!v || typeof v !== "object" || !Array.isArray((v as SavedRoute).line)) return null;
   const r = v as Partial<SavedRoute>;
-  return { miles: Number(r.miles) || 0, minutes: Number(r.minutes) || 0, roads: Array.isArray(r.roads) ? r.roads : [], line: r.line!, steps: Array.isArray(r.steps) ? r.steps : [], via: Array.isArray(r.via) ? r.via : null };
+  // CHANGE 8: Keep fields this version doesn't know (here and in the functions below), so
+  // loading and autosaving a profile never erases them.
+  return { ...r, miles: Number(r.miles) || 0, minutes: Number(r.minutes) || 0, roads: Array.isArray(r.roads) ? r.roads : [], line: r.line!, steps: Array.isArray(r.steps) ? r.steps : [], via: Array.isArray(r.via) ? r.via : null };
 }
 
 // Profiles saved before multiple plans existed had a single destination and its routes at
@@ -225,6 +227,7 @@ function normalizeEvacuation(raw: unknown, legacySaved: boolean): EvacuationMap 
   const home = isPlace(r.home) ? r.home : null;
   let plans: EvacPlan[] = Array.isArray(r.plans)
     ? r.plans.filter((p): p is Record<string, unknown> => !!p && typeof p === "object").slice(0, MAX_EVAC_PLANS).map((p, i) => ({
+        ...p,
         id: typeof p.id === "string" ? p.id : `plan-${i + 1}`,
         name: typeof p.name === "string" && p.name.trim() ? p.name : `Plan ${String.fromCharCode(65 + i)}`,
         destination: isPlace(p.destination) ? p.destination : null,
@@ -239,7 +242,22 @@ function normalizeEvacuation(raw: unknown, legacySaved: boolean): EvacuationMap 
     plans = [{ ...newEvacPlan("Plan A"), id: "plan-a", destination: r.destination, primary, backup: normalizeRoute(r.backup), savedAt: legacySaved && primary ? new Date().toISOString() : null }];
   }
   const activePlanId = typeof r.activePlanId === "string" && plans.some((p) => p.id === r.activePlanId) ? r.activePlanId : plans[0]?.id ?? null;
-  return { home, plans, activePlanId };
+  // CHANGE 9: Keep unknown fields, except the old single-destination ones: those were just
+  // turned into Plan A, and keeping them would bring that plan back after someone deletes it.
+  const { destination: _destination, primary: _primary, backup: _backup, ...rest } = r;
+  return { ...rest, home, plans, activePlanId };
+}
+
+// CHANGE 10: Lists keep only real entries, and each entry gets a default for any field that is
+// missing or the wrong type. A null pet, or a member saved without supportNeeds, used to crash
+// the whole app. Fields without a default here (including unknown ones) are left as they are.
+function entries<T extends { id: string }>(v: T[] | undefined, kind: string, defaults: Partial<T>): T[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((x) => !!x && typeof x === "object").map((x, i) => {
+    const fixed = { ...x, id: typeof x.id === "string" && x.id ? x.id : `${kind}-${i + 1}` };
+    for (const key of Object.keys(defaults) as (keyof T)[]) if (typeof fixed[key] !== typeof defaults[key]) fixed[key] = defaults[key]!;
+    return fixed;
+  });
 }
 
 /** Fill in anything missing from an older or partial saved profile so the UI can rely on every field. */
@@ -251,16 +269,17 @@ export function normalizeProfile(raw: unknown): HouseholdProfile {
     ...base, ...r, version: 1,
     location: { ...base.location, ...(r.location ?? {}) },
     owner: { ...base.owner, ...(r.owner ?? {}) },
-    members: Array.isArray(r.members) ? r.members : [],
+    members: entries(r.members, "member", { name: "", type: "Adult", supportNeeds: "", planReady: false }),
     roles: r.roles && typeof r.roles === "object" ? r.roles : {},
-    pets: Array.isArray(r.pets) ? r.pets.map((pet) => ({ ...pet, checks: { ...noChecks(), ...(pet.checks ?? {}) } })) : [],
-    vehicles: Array.isArray(r.vehicles) ? r.vehicles : [],
-    contacts: Array.isArray(r.contacts) ? r.contacts : [],
+    pets: entries(r.pets, "pet", { name: "", species: "Other" }).map((pet) => ({ ...pet, checks: { ...noChecks(), ...(pet.checks ?? {}) } })),
+    vehicles: entries(r.vehicles, "vehicle", { name: "", seats: 0, power: "Fuel", level: 0 }),
+    contacts: entries(r.contacts, "contact", { name: "", kind: "Emergency contact", detail: "" }),
     meetingPoint: typeof r.meetingPoint === "string" ? r.meetingPoint : "",
     resources: { ...base.resources, ...(r.resources ?? {}) },
     evacuationPlanSaved: Boolean(r.evacuationPlanSaved),
     evacuation: normalizeEvacuation(r.evacuation, Boolean(r.evacuationPlanSaved)),
     plan: {
+      ...(r.plan && typeof r.plan === "object" ? r.plan : {}),
       done: r.plan?.done && typeof r.plan.done === "object" ? Object.fromEntries(Object.entries(r.plan.done).filter(([, v]) => typeof v === "string")) : {},
       history: Array.isArray(r.plan?.history) ? r.plan.history.filter((h) => h && typeof h.date === "string" && Number.isFinite(h.score)) : [],
     },
@@ -369,7 +388,9 @@ export async function loadHousehold(userId: string): Promise<{ profile: Househol
 
 export async function saveHousehold(userId: string, profile: HouseholdProfile): Promise<string | null> {
   if (!supabase) return null;
-  const { error } = await supabase.from("household_profiles").upsert({ user_id: userId, profile, updated_at: new Date().toISOString() });
+  // CHANGE 11: Normalize on write as well as on read, so each profile is upgraded the next
+  // time its owner edits it.
+  const { error } = await supabase.from("household_profiles").upsert({ user_id: userId, profile: normalizeProfile(profile), updated_at: new Date().toISOString() });
   if (error) console.error("Could not save household:", error.message);
   return error?.message ?? null;
 }
@@ -382,7 +403,10 @@ export type HouseholdContextValue = {
   update: (change: (p: HouseholdProfile) => HouseholdProfile) => void;
   saveState: SaveState;
   saveError: string | null;
+  // CHANGE 12: Save the latest edits now instead of waiting for autosave. Resolves to null
+  // once they're stored, or to an error message. Used before asking the server to send email.
+  saveNow: () => Promise<string | null>;
 };
 
-export const HouseholdContext = createContext<HouseholdContextValue>({ profile: demoProfile(), update: () => {}, saveState: "local", saveError: null });
+export const HouseholdContext = createContext<HouseholdContextValue>({ profile: demoProfile(), update: () => {}, saveState: "local", saveError: null, saveNow: async () => "Sign in to save your household." });
 export const useHousehold = () => useContext(HouseholdContext);
