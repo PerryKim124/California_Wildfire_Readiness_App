@@ -1,0 +1,61 @@
+/* ReadyCA design tokens. Day is the default; night applies on screen only, so the report,
+   route sheet, and medication card always print dark-on-white. `data-theme` is set on <html>
+   by the inline script in index.html (before first paint) and by src/lib/theme.ts. */
+:root{
+  --font-ui:"Atkinson Hyperlegible Next Variable",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --font-display:"Bricolage Grotesque Variable","Atkinson Hyperlegible Next Variable",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+  /* Fire = risk, readiness green = safety, blue = information. */
+  --fire-gold:#ffd27a;--fire-orange:#ff8a3d;--fire-red:#e3522d;--fire-deep:#8e1f12;--ready:#2fa36b;--ready-bright:#8fe0b6;--info:#4f9bd0;
+  --charcoal:#0b0f0e;--forest-deep:#17251f;--warm-white:#f6f1e7;
+
+  --paper:#f4f3ef;--surface:#fff;--surface-raised:#fdfdfb;--surface-2:#f9faf7;--surface-3:#f3f5f1;--track:#e3e8e1;--track-strong:#c7cdc8;
+  --ink:#202621;--ink-2:#454d47;--muted:#5f6862;--faint:#7c867f;
+  --line:#dde0da;--line-soft:#edf0eb;--line-strong:#9aa79f;
+  --action:#1f5a42;--action-hover:#174a36;--forest:#213d30;--on-accent:#fff;--on-forest-muted:#b4c4bc;--tip:#202621;--pin-edge:#fff;
+  --green:#1d6047;--green-ink:#24513d;--green-solid:#23694d;--green-2:#e6f3ec;--green-line:#8db9a2;
+  --orange:#bd3c1a;--orange-ink:#9a3216;--orange-solid:#c4401c;--orange-2:#fff0e9;--orange-line:#ecc4b2;
+  --amber:#8f530b;--amber-ink:#6b4208;--amber-solid:#c07a17;--amber-2:#fdf2dc;
+  --blue:#2b6693;--blue-ink:#235578;--blue-solid:#2b6693;--blue-2:#e8f2f9;--blue-line:#c5dbe9;
+  --violet:#604777;--violet-2:#f0eaf6;--violet-line:#ded1ea;
+  --fire-dot:#dc2626;--scrim:#101b17a8;--focus:#1d6047;--focus-soft:#1d604740;
+  --shadow-1:0 1px 2px #1c2c220a,0 1px 1px #1c2c2208;--shadow-2:0 10px 30px #1c2c2217;--shadow-3:0 30px 70px #0e1d1740;
+  --map-filter:saturate(.5) sepia(.08) brightness(1.03);
+  /* Risk levels: always shown with an icon and a word (src/components/RiskLevel.tsx). */
+  --risk-low:var(--green);--risk-moderate:var(--amber);--risk-high:var(--orange);--risk-extreme:#8e1f12;
+  color-scheme:light;font-family:var(--font-ui);color:var(--ink);background:var(--paper);
+}
+@media screen{
+  :root[data-theme="night"]{
+    --paper:#0b0f0e;--surface:#131b18;--surface-raised:#18221e;--surface-2:#17201c;--surface-3:#1c2723;--track:#2a3731;--track-strong:#46564e;
+    --ink:#f6f1e7;--ink-2:#d9d8ce;--muted:#a6b3ab;--faint:#84918a;
+    --line:#293630;--line-soft:#212c27;--line-strong:#5a6c63;
+    --action:#23805a;--action-hover:#1d6f4d;--forest:#25503c;--forest-deep:#0f1714;--on-forest-muted:#b4c4bc;--tip:#33463d;--pin-edge:#fff;
+    --green:#62d09b;--green-ink:#97e0bb;--green-solid:#23805a;--green-2:#12301f;--green-line:#357556;
+    --orange:#ff9a63;--orange-ink:#ffb692;--orange-solid:#c4401c;--orange-2:#371c12;--orange-line:#7d402a;
+    --amber:#f3bf62;--amber-ink:#f5d293;--amber-solid:#c07a17;--amber-2:#32260f;
+    --blue:#84c0ea;--blue-ink:#afd5f0;--blue-solid:#2f6f9f;--blue-2:#11293a;--blue-line:#2c546f;
+    --violet:#cfb5e5;--violet-2:#292034;--violet-line:#4b3c60;
+    --fire-dot:#ff5a36;--scrim:#050807bf;--focus:#ffd27a;--focus-soft:#ffd27a55;
+    --shadow-1:0 1px 2px #0006;--shadow-2:0 12px 32px #0007;--shadow-3:0 30px 80px #000b;
+    --map-filter:invert(.92) hue-rotate(180deg) saturate(.45) brightness(.92) contrast(.92);
+    --risk-extreme:#ff7a5c;
+    color-scheme:dark;
+  }
+}
+.a11y-high-contrast{--muted:#3b423d;--faint:#4b534d;--line:#8f9a92;--line-soft:#b5bdb6}
+@media screen{.a11y-high-contrast[data-theme="night"]{--paper:#000;--surface:#0a0f0d;--muted:#dde4df;--faint:#c3ccc6;--line:#7f9087;--line-soft:#5b6a62;--ink:#fff;--ink-2:#f3f1ea}}
+
+body{background:var(--paper);color:var(--ink)}
+::selection{background:var(--fire-gold);color:#17251f}
+/* One visible focus style everywhere; components may refine the offset. */
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+h1[tabindex="-1"]:focus,h2[tabindex="-1"]:focus{outline:none}
+
+/* White switch knobs and road strokes on maps stay white in both themes. */
+.switch span,.inline-switch>span:after,.simulation-toggle i{background:#fff!important}
+
+/* Day/Night change: the new theme spreads from the toggle as a circle (src/lib/theme.ts). */
+html.theme-reveal *{view-transition-name:none!important}
+html.theme-reveal::view-transition-old(root),html.theme-reveal::view-transition-new(root){animation:none;mix-blend-mode:normal}
+html.theme-reveal::view-transition-new(root){z-index:1}
+html.theme-reveal::view-transition-old(root){z-index:0}

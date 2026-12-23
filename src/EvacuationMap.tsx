@@ -3,7 +3,7 @@ import L from "leaflet";
 import type { FireDetection } from "./lib/firms";
 import type { MapPlace } from "./lib/household";
 import type { LatLng, RoutePlan } from "./lib/geo";
-import { BACKUP_ROUTE, INACTIVE_ROUTE, PRIMARY_ROUTE, addFires, createMap, destinationIcon, destroyMap, escapeHtml, homeIcon } from "./lib/mapBase";
+import { BACKUP_ROUTE, INACTIVE_ROUTE, PRIMARY_ROUTE, addFires, createMap, destinationIcon, destroyMap, drawRoute, escapeHtml, flyToBounds, homeIcon } from "./lib/mapBase";
 
 export type PickTarget = "home" | "destination";
 
@@ -85,9 +85,11 @@ export default function EvacuationMap({ home, destination, plan, active, fires, 
       const route = which === "primary" ? plan.primary : plan.backup;
       if (!route) return;
       const style = which === "primary" ? PRIMARY_ROUTE : BACKUP_ROUTE;
-      L.polyline(route.coords, which === active ? style : { ...style, ...INACTIVE_ROUTE })
+      if (which === active) L.polyline(route.coords, { ...style, opacity: 0.28, interactive: false }).addTo(routes);
+      const line = L.polyline(route.coords, which === active ? style : { ...style, ...INACTIVE_ROUTE })
         .bindTooltip(which === "primary" ? "Primary route" : "Backup route", { sticky: true })
         .addTo(routes);
+      if (which === active) drawRoute(line);
     };
     draw(active === "primary" ? "backup" : "primary");
     draw(active);
@@ -100,6 +102,7 @@ export default function EvacuationMap({ home, destination, plan, active, fires, 
     addFires(layer, fires);
   }, [fires]);
 
+  const framed = useRef(false);
   // Frame the trip whenever the places or routes change (not when switching routes, which
   // would make the map jump while comparing them).
   useEffect(() => {
@@ -107,9 +110,10 @@ export default function EvacuationMap({ home, destination, plan, active, fires, 
     if (!m) return;
     const points: LatLng[] = [...(plan?.primary.coords ?? []), ...(plan?.backup?.coords ?? [])];
     for (const p of [home, destination]) if (p) points.push([p.lat, p.lng]);
-    if (points.length > 1) m.fitBounds(L.latLngBounds(points), { padding: [36, 36], maxZoom: 14 });
+    if (points.length > 1) flyToBounds(m, L.latLngBounds(points), { padding: [36, 36], maxZoom: 14 }, !framed.current);
     else if (points.length === 1) m.setView(points[0], 13);
     else if (fallbackCenter) m.setView(fallbackCenter, 11);
+    framed.current = points.length > 0;
   }, [home, destination, plan, fallbackCenter]);
 
   // The legend sits beside the frame (not inside it) so on phones it can drop below the map

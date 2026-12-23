@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { CALIFORNIA_BOUNDARY } from "../supabase/functions/_shared/california-boundary.ts";
+import { MAX_PULSES, firePulse } from "./lib/mapBase";
+import { prefersReducedMotion } from "./lib/theme";
 import { fetchCaliforniaFires, type FireDetection, type FiresResult } from "./lib/firms";
 
 const FIRE_STYLE: L.CircleMarkerOptions = { radius: 5, color: "#7f1d1d", weight: 1, fillColor: "#dc2626", fillOpacity: 0.9 };
@@ -122,7 +124,9 @@ export default function FireMap() {
   const areas = useMemo(() => groupIntoAreas(data?.detections ?? []), [data]);
 
   const showCalifornia = useCallback(() => {
-    if (map.current && californiaBounds.current) map.current.fitBounds(californiaBounds.current, { padding: [12, 12] });
+    if (!map.current || !californiaBounds.current) return;
+    if (prefersReducedMotion()) map.current.fitBounds(californiaBounds.current, { padding: [12, 12] });
+    else map.current.flyToBounds(californiaBounds.current, { padding: [12, 12], duration: 0.8 });
   }, []);
 
   // Create the Leaflet map once, framed on California.
@@ -137,6 +141,8 @@ export default function FireMap() {
       L.tileLayer(`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19 }),
     ]);
     terrain.addTo(m);
+    // Night styling recolors drawn maps only; satellite photos keep their real colors.
+    m.on("baselayerchange", (e) => container.current?.classList.toggle("is-satellite", e.layer === satellite));
     L.control.layers({ Terrain: terrain, Streets: streets, Satellite: satellite }, undefined, { position: "topright" }).addTo(m);
     L.control.scale({ imperial: true, metric: false, position: "bottomright" }).addTo(m);
 
@@ -179,6 +185,7 @@ export default function FireMap() {
     layer.clearLayers();
     areaMarkers.current.clear();
     areas.forEach((area, i) => {
+      if (i < MAX_PULSES) L.marker(area.center, { icon: firePulse(44), interactive: false, keyboard: false }).addTo(layer);
       const marker = L.circleMarker(area.center, { ...AREA_STYLE, radius: 12 + Math.min(18, Math.sqrt(area.detections.length) * 4) })
         .bindPopup(areaPopup(area), { maxWidth: 280 })
         .bindTooltip(`${escapeHtml(area.label)} · ${plural(area.detections.length, "detection")}`, { permanent: i < LABELED_AREAS, direction: "right", offset: [14, 0], className: "fire-area-label" })
@@ -196,9 +203,10 @@ export default function FireMap() {
   const focusArea = (area: FireArea) => {
     const m = map.current;
     if (!m) return;
-    m.flyToBounds(area.bounds.pad(0.5), { maxZoom: 12, duration: 0.8 });
     m.once("moveend", () => areaMarkers.current.get(area.id)?.openPopup());
-    container.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (prefersReducedMotion()) m.fitBounds(area.bounds.pad(0.5), { maxZoom: 12, animate: false });
+    else m.flyToBounds(area.bounds.pad(0.5), { maxZoom: 12, duration: 0.8 });
+    container.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
   };
 
   const count = data?.detections.length ?? 0;

@@ -12,7 +12,22 @@ import { MENU_SUGGESTIONS, actionKey, newConversation, respondToAction, respondT
 import { loadKnowledge, type Block, type KnowledgeBase } from "./lib/calfireKnowledge";
 import { formatPrice, loadProducts, needsForResource, needsForTask, productsFor, sourceNote, stockLabel, type Need, type Product, type ProductCatalog } from "./lib/products";
 import { ALERTS, EVACUATION_STEPS, MYTHS, SCENARIOS, bagItems, dailyChallenge, drawScenarios, shuffle, type Scenario } from "./lib/games";
-import logo from "./assets/CAReady128x.png";
+import Badge from "./components/Badge";
+import BrandMark from "./components/BrandMark";
+import Button from "./components/Button";
+import Icon, { type IconName } from "./components/Icon";
+import LanguageSelect from "./components/LanguageSelect";
+import ScoreRing from "./components/ScoreRing";
+import CommandMenu, { SHORTCUT, type Command } from "./components/CommandMenu";
+import { BottomNav, PAGES, SidebarNav } from "./components/Navigation";
+import ReadinessRing from "./components/ReadinessRing";
+import ScoreToast from "./components/ScoreToast";
+import PageSkeleton from "./components/PageSkeleton";
+import ThemeToggle from "./components/ThemeToggle";
+import GameScene from "./components/GameScene";
+import Landing from "./landing/Landing";
+import { navigate, pathForPage, restoreScroll, currentRoute, useRoute } from "./lib/router";
+import { prefersReducedMotion, setFireEffects, toggleTheme, useFireEffects, useTheme } from "./lib/theme";
 import Auth, { NewPasswordForm, ResetPassword } from "./Auth";
 import FireMap from "./FireMap";
 import FireHistoryPanel from "./FireHistory";
@@ -25,103 +40,11 @@ import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
 import { getCaliforniaFires, type FireDetection } from "./lib/firms";
 import { describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
-import { LANGUAGES, activeLocale, useI18n, useTranslatedChildren, type Lang } from "./lib/i18n";
+import { activeLocale, useI18n } from "./lib/i18n";
 import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
 import "./enhancements.css";
 import "./accessibility.css";
-
-type IconName =
-  | "grid" | "home" | "flame" | "route" | "check" | "game" | "spark"
-  | "chart" | "book" | "file" | "settings" | "bell" | "help" | "pin"
-  | "chevron" | "arrow" | "shield" | "clock" | "menu" | "close"
-  | "users" | "car" | "pet" | "phone" | "box" | "external" | "download" | "globe"
-  | "access" | "plug" | "pill";
-
-const iconPaths: Record<IconName, ReactNode> = {
-  grid: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
-  home: <><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10M9 20v-6h6v6"/></>,
-  flame: <path d="M12 22c4 0 7-3 7-7 0-5-4-8-6-12-1 4-5 6-5 10-1-1-2-2-2-3-2 2-2 4-2 6 0 3 3 6 8 6Zm0-3c-2 0-3-1-3-3 0-1 1-3 3-5 0 2 3 3 3 5 0 2-1 3-3 3Z"/>,
-  route: <><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M8 17c1-3 7-2 8-5 .6-1.5-.4-2.5-1-3"/></>,
-  check: <path d="m5 12 4 4L19 6"/>,
-  game: <><rect x="3" y="6" width="18" height="13" rx="5"/><path d="M8 11v4M6 13h4M15 12h.01M18 15h.01"/></>,
-  spark: <><path d="m12 3 1.2 4.3L17 9l-3.8 1.7L12 15l-1.2-4.3L7 9l3.8-1.7L12 3Z"/><path d="m19 15 .6 2.4L22 18l-2.4.6L19 21l-.6-2.4L16 18l2.4-.6L19 15Z"/></>,
-  chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></>,
-  book: <><path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3V4Z"/><path d="M7 16h11M8 8h6"/></>,
-  file: <><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h5M9 12h6M9 16h6"/></>,
-  settings: <><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.4 1a8 8 0 0 0-1.8-1L14.4 3h-4.8l-.4 3a8 8 0 0 0-1.8 1L5 6.1 3 9.5 5.1 11a7 7 0 0 0 0 2L3 14.5 5 18l2.4-1a8 8 0 0 0 1.8 1l.4 3h4.8l.4-3a8 8 0 0 0 1.8-1l2.4 1 2-3.5-2.1-1.5a7 7 0 0 0 .1-1Z"/></>,
-  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></>,
-  help: <><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.7 2.7 0 1 1 3.4 2.6c-.9.3-.9 1.1-.9 2M12 17h.01"/></>,
-  pin: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
-  chevron: <path d="m9 18 6-6-6-6"/>,
-  arrow: <path d="M5 12h14m-5-5 5 5-5 5"/>,
-  shield: <><path d="M12 22S20 18 20 11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m8 12 2.5 2.5L16 9"/></>,
-  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
-  menu: <path d="M4 7h16M4 12h16M4 17h16"/>,
-  close: <path d="m6 6 12 12M18 6 6 18"/>,
-  users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></>,
-  car: <><path d="m5 11 2-5h10l2 5M3 11h18v7H3z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/></>,
-  pet: <><circle cx="8" cy="7" r="2"/><circle cx="16" cy="7" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M8 18c0-3 2-5 4-5s4 2 4 5c0 2-2 3-4 2-2 1-4 0-4-2Z"/></>,
-  phone: <path d="M7 3H4a2 2 0 0 0-2 2c0 9 7 16 16 16a2 2 0 0 0 2-2v-3l-4-1-2 3c-4-2-6-4-8-8l3-2-2-5Z"/>,
-  box: <><path d="m3 7 9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7M12 11v10"/></>,
-  external: <><path d="M14 3h7v7M21 3l-9 9"/><path d="M18 13v7H4V6h7"/></>,
-  download: <><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 21h14"/></>,
-  access: <><circle cx="12" cy="4.5" r="1.8"/><path d="M5 8.5 12 10l7-1.5M12 10v4.5M12 14.5 8.5 21M12 14.5l3.5 6.5"/></>,
-  plug: <><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v5"/></>,
-  pill: <><rect x="2.5" y="8.5" width="19" height="7" rx="3.5" transform="rotate(-40 12 12)"/><path d="m9.2 8.7 5.6 6.6"/></>,
-  globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></>,
-};
-
-// Interface language picker. Each option is written in its own language so people can find theirs.
-function LanguageSelect({ variant = "compact" }: { variant?: "compact" | "full" }) {
-  const { lang, setLang, t } = useI18n();
-  if (variant === "full") return <div className="lang-grid" role="radiogroup" aria-label={t("Language")}>
-    {LANGUAGES.map((l) => <button key={l.code} type="button" role="radio" aria-checked={lang === l.code} className={lang === l.code ? "active" : ""} onClick={() => setLang(l.code)}>
-      <b lang={l.htmlLang} dir="auto" translate="no">{l.label}</b><small>{l.english}</small>{lang === l.code && <Icon name="check" size={14}/>}
-    </button>)}
-  </div>;
-  return <label className="lang-select" title={t("Language")}>
-    <Icon name="globe" size={16}/>
-    <select value={lang} aria-label={t("Language")} onChange={(e) => setLang(e.target.value as Lang)}>
-      {LANGUAGES.map((l) => <option key={l.code} value={l.code} lang={l.htmlLang} translate="no">{l.label}</option>)}
-    </select>
-  </label>;
-}
-
-// ReadyCA logo. Decorative: it always sits next to the "ReadyCA" wordmark.
-function BrandMark() {
-  return <img className="brand-mark brand-logo" src={logo} alt="" width={38} height={38}/>;
-}
-
-function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{iconPaths[name]}</svg>;
-}
-
-function Button({ children, variant = "primary", icon, onClick, disabled = false }: { children: ReactNode; variant?: "primary" | "secondary" | "ghost" | "danger"; icon?: IconName; onClick?: () => void; disabled?: boolean }) {
-  const label = useTranslatedChildren(children);
-  return <button className={`btn btn-${variant}`} onClick={onClick} disabled={disabled}>{icon && <Icon name={icon} size={16}/>}<span>{label}</span></button>;
-}
-
-const nav = [
-  ["Dashboard", "grid"], ["My Household", "home"], ["Wildfire Risk", "flame"],
-  ["Evacuation", "route"], ["Accessibility", "access"], ["Preparedness Plan", "check"], ["Emergency Decision Game", "game"],
-  ["AI Readiness Advisor", "spark"], ["Progress", "chart"], ["Settings", "settings"],
-] as [string, IconName][];
-
-function ScoreRing({ score, compact = false }: { score: number; compact?: boolean }) {
-  const r = compact ? 42 : 68;
-  const c = 2 * Math.PI * r;
-  return <div className={`score-ring ${compact ? "compact" : ""}`}>
-    <svg viewBox="0 0 180 180">
-      <circle className="ring-track" cx="90" cy="90" r={r}/>
-      <circle className="ring-value" cx="90" cy="90" r={r} strokeDasharray={c} strokeDashoffset={c * (1 - score / 100)}/>
-    </svg>
-    <div className="score-center"><strong>{score}</strong><span>/ 100</span></div>
-  </div>;
-}
-
-function Badge({ children, tone = "green" }: { children: ReactNode; tone?: "green" | "orange" | "blue" | "gray" }) {
-  return <span className={`badge badge-${tone}`}>{useTranslatedChildren(children)}</span>;
-}
+import RiskLevel from "./components/RiskLevel";
 
 // Readiness state shared by the Dashboard, Plan, Progress, score explainer, notifications, and
 // report: the computed model (lib/readiness.ts), the animated score shown in rings, task
@@ -143,29 +66,39 @@ function useAnimatedNumber(target: number) {
   const [shown, setShown] = useState(target);
   useEffect(() => {
     if (shown === target) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("a11y-reduce-motion")) { setShown(target); return; }
+    if (prefersReducedMotion()) { setShown(target); return; }
     const timer = window.setTimeout(() => setShown((v) => v + Math.sign(target - v) * Math.max(1, Math.round(Math.abs(target - v) / 8))), 30);
     return () => window.clearTimeout(timer);
   }, [shown, target]);
   return shown;
 }
 
+const COMMAND_KEYWORDS: Record<string, string> = { "My Household": "people pets vehicles contacts supplies kit", "Wildfire Risk": "map fires incidents", "Evacuation": "route map leave shelter", "Accessibility": "medical alerts medication caregiver", "Preparedness Plan": "tasks to do checklist", "Emergency Decision Game": "practice quiz", "AI Readiness Advisor": "ask chat question", "Progress": "score history", "Settings": "account language notifications privacy" };
+
 function App() {
-  const [entry, setEntry] = useState<"landing" | "auth" | "setup" | "app" | "reset">(() => (typeof window !== "undefined" && /type=recovery/.test(window.location.hash) ? "reset" : "landing"));
-  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const route = useRoute();
   const [session, setSession] = useState<Session | null>(null);
   const userId = session?.user.id;
   const user = useMemo(() => userFromSession(session), [session]);
-  const [active, setActive] = useState("Dashboard");
-  const [planTab, setPlanTab] = useState<PlanTab>("todo");
+  const active = route.page ?? "Dashboard";
+  const planTab: PlanTab = route.planTab ?? "todo";
+  const setPlanTab = useCallback((tab: PlanTab) => navigate(tab === "plan" ? "/plan/emergency-plan" : "/plan", { quiet: true }), []);
   const { t } = useI18n();
   const [scoreOpen, setScoreOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const theme = useTheme();
+  const fireEffects = useFireEffects();
   const [panel, setPanel] = useState<"notifications" | "help" | null>(null);
   // True while finishing a password-recovery link: the link signs the person in, but they
   // must set a new password before entering the app. Read from the URL so it's known at once.
   const recovering = useRef(typeof window !== "undefined" && /type=recovery/.test(window.location.hash));
+  const [resetting, setResetting] = useState(recovering.current);
   const afterRecovery = useRef<"app" | "setup">("app");
+  // False while a saved session or its household is still loading, so an app page opened from a
+  // link or refreshed shows a skeleton instead of the sample household.
+  const [ready, setReady] = useState(!supabase);
+  const [sessionChecked, setSessionChecked] = useState(!supabase);
   const previousUserId = useRef<string | undefined>(undefined);
 
   // Household profile: the guest demo until someone signs in, then that account's own data.
@@ -243,10 +176,10 @@ function App() {
   // Keep the session in sync with Supabase (sign in, sign out, name changes, page reloads).
   useEffect(() => {
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    supabase.auth.getSession().then(({ data }) => { setSession(data.session); if (!data.session) setReady(true); }).catch(() => setReady(true)).finally(() => setSessionChecked(true));
     const { data } = supabase.auth.onAuthStateChange((event, s) => {
       setSession(s);
-      if (event === "PASSWORD_RECOVERY") { recovering.current = true; setEntry("reset"); }
+      if (event === "PASSWORD_RECOVERY") { recovering.current = true; setResetting(true); }
     });
     return () => data.subscription.unsubscribe();
   }, []);
@@ -256,28 +189,35 @@ function App() {
   useEffect(() => {
     const signedOut = previousUserId.current && !userId;
     previousUserId.current = userId;
-    if (signedOut) { showGuestHousehold(); setActive("Dashboard"); setEntry("landing"); return; }
+    if (signedOut) { showGuestHousehold(); setReady(true); navigate("/"); return; }
     if (!userId) return;
     // Never show (or save) the previous account's household while this one loads.
     householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
     setHousehold(emptyProfile()); setSaveState("idle"); setSaveError(null);
     let cancelled = false;
+    // Where a signed-in person lands: setup if it isn't finished; the page they asked for if it's
+    // an app page; otherwise the dashboard.
+    const enter = () => {
+      if (afterRecovery.current === "setup") navigate("/setup", { replace: true });
+      else if (currentRoute().entry !== "app") navigate("/dashboard", { replace: true });
+      else restoreScroll();
+    };
     Promise.all([loadProgress(userId), loadHousehold(userId)]).then(([saved, loaded]) => {
       if (cancelled) return;
-      setActive("Dashboard");
+      setReady(true);
       householdDirty.current = false;
       setHousehold(loaded.profile ?? emptyProfile());
       if (loaded.error) {
         // Don't risk overwriting a household we couldn't read: keep edits local and say so.
         setSaveState("error"); setSaveError(`Couldn't load your household (${loaded.error}). Changes won't be saved.`);
         afterRecovery.current = saved ? "app" : "setup";
-        if (!recovering.current) setEntry(afterRecovery.current);
+        if (!recovering.current) enter();
         return;
       }
       householdOwner.current = userId;
       afterRecovery.current = saved && loaded.profile ? "app" : "setup";
       // During password recovery, stay on the "set a new password" screen.
-      if (!recovering.current) setEntry(afterRecovery.current);
+      if (!recovering.current) enter();
     });
     return () => { cancelled = true; };
   }, [userId]);
@@ -285,7 +225,7 @@ function App() {
   const signOut = async () => {
     await flushHousehold();
     await supabase?.auth.signOut();
-    showGuestHousehold(); setActive("Dashboard"); setEntry("landing");
+    showGuestHousehold(); navigate("/");
   };
 
   const finishSetup = async () => {
@@ -294,40 +234,61 @@ function App() {
       // Save even if nothing was edited, so the account counts as set up next time.
       if (householdOwner.current === userId) { pendingSave.current = { userId, profile: household }; setSaveState("saving"); flushHousehold(); }
     }
-    setEntry("app");
+    navigate("/dashboard");
   };
 
   useEffect(() => {
-    if (!userId || householdOwner.current !== userId || entry !== "app") return;
+    if (!userId || householdOwner.current !== userId || route.entry !== "app") return;
     const timer = window.setTimeout(() => saveProgress(userId, { score: readiness.score, completed_tasks: readiness.tasks.filter((t) => t.done).map((t) => t.id) }), 1500);
     return () => window.clearTimeout(timer);
-  }, [readiness.score, userId, entry]);
+  }, [readiness.score, userId, route.entry]);
 
   const go = (target: string) => {
     const [name, section] = target.split("#");
     // The Preparedness Report now lives in the Preparedness Plan, as its "Plan" tab.
-    if (name === "Preparedness Report") { setActive("Preparedness Plan"); setPlanTab("plan"); }
-    else { if (name === "Preparedness Plan" && name !== active) setPlanTab("todo"); setActive(name); }
     setMenuOpen(false); setPanel(null);
-    if (section) window.setTimeout(() => document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
-    else window.scrollTo({ top: 0, behavior: "smooth" });
+    navigate(pathForPage(name), { section });
   };
 
-  const openAuth = (mode: "signin" | "signup") => { setAuthMode(mode); setEntry("auth"); };
+  const openAuth = (mode: "signin" | "signup") => navigate(mode === "signup" ? "/signup" : "/signin");
+
+  // Household setup needs an account: send people who open its link signed out to sign up.
+  useEffect(() => { if (sessionChecked && !session && supabase && route.entry === "setup") navigate("/signup", { replace: true }); }, [sessionChecked, session, route.entry]);
+  useEffect(() => { document.title = route.page ? `${t(route.page)} · ReadyCA` : `ReadyCA: ${t("California wildfire readiness")}`; }, [route.page, t]);
+  useEffect(() => { if (ready && !userId) restoreScroll(); }, [ready]);
+  // Close menus when the page changes, including with the browser's back button.
+  useEffect(() => { setMenuOpen(false); setPanel(null); setScoreOpen(false); }, [route.path]);
+
+  const commands: Command[] = [
+    ...PAGES.map(([page, icon]): Command => ({ id: pathForPage(page).slice(1), label: page, icon, group: "Screens", keywords: COMMAND_KEYWORDS[page], run: () => go(page) })),
+    { id: "emergency-plan", label: "Your household's emergency plan", icon: "file", group: "Screens", keywords: "report print share", run: () => go("Preparedness Report") },
+    { id: "theme", label: theme === "night" ? "Switch to day" : "Switch to night", icon: theme === "night" ? "sun" : "moon", group: "Actions", keywords: "theme dark light", run: () => toggleTheme(document.querySelector(".theme-toggle")) },
+    { id: "fire", label: fireEffects ? "Turn fire effects off" : "Turn fire effects on", icon: "flame", group: "Actions", keywords: "animation motion", run: () => setFireEffects(!fireEffects) },
+    { id: "language", label: "Change language", icon: "globe", group: "Actions", keywords: "translate español 中文", run: () => go("Settings#language") },
+    { id: "sources", label: "Sources & evidence", icon: "book", group: "Actions", run: () => go("Settings#sources") },
+    ...(route.entry !== "landing" ? [{ id: "home", label: "ReadyCA home page", icon: "arrow", group: "Actions", run: () => navigate("/") } satisfies Command] : []),
+    user.signedIn ? { id: "signout", label: "Sign out", icon: "close", group: "Actions", run: () => { void signOut(); } } : { id: "signin", label: "Sign in", icon: "users", group: "Actions", run: () => openAuth("signin") },
+  ];
+  const commandMenu = <CommandMenu open={commandOpen} setOpen={setCommandOpen} commands={commands}/>;
 
   const householdContext = { profile: household, update: updateHousehold, saveState, saveError, saveNow };
   const readinessContext = { readiness, score, setTaskDone, go, planTab, setPlanTab };
   const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider>;
 
-  if (entry === "landing") return <Landing onStart={() => userId ? setEntry("setup") : openAuth("signup")} onSignIn={() => userId ? setEntry("app") : openAuth("signin")} onExplore={() => setEntry("app")}/>;
-  if (entry === "auth") return <Auth initialMode={authMode} onBack={() => setEntry("landing")}/>;
-  if (entry === "reset") return <ResetPassword email={user.email} onDone={() => { recovering.current = false; window.history.replaceState(null, "", window.location.pathname); setEntry(userId ? afterRecovery.current : "landing"); }}/>;
-  if (entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
+  if (resetting) return <ResetPassword email={user.email} onDone={() => { recovering.current = false; setResetting(false); navigate(userId ? (afterRecovery.current === "setup" ? "/setup" : "/dashboard") : "/", { replace: true }); }}/>;
+  if (route.entry === "landing") return <><Landing onStart={() => userId ? navigate("/setup") : openAuth("signup")} onSignIn={() => userId ? navigate("/dashboard") : openAuth("signin")} onExplore={() => navigate("/dashboard")}/>{commandMenu}</>;
+  if (route.entry === "auth") return <Auth key={route.path} initialMode={route.authMode} onBack={() => navigate("/")}/>;
+  if (route.entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
 
   return withContext(<div className="app">
     <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
-      <div className="brand" onClick={() => go("Dashboard")}><BrandMark/><div><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></div></div>
-      <nav>{nav.map(([label, icon]) => <button key={label} className={active === label ? "active" : ""} onClick={() => go(label)}><Icon name={icon}/><span>{t(label)}</span>{active === label && <i/>}</button>)}</nav>
+      <button type="button" className="brand" onClick={() => go("Dashboard")} aria-label={t("ReadyCA dashboard")}><BrandMark/><span><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></span></button>
+      <SidebarNav active={active} onGo={go}/>
+      <div className="sidebar-tools">
+        <LanguageSelect/>
+        <ThemeToggle/>
+        <button type="button" className="icon-button" aria-label={t("Help")} onClick={() => { setMenuOpen(false); setPanel("help"); }}><Icon name="help"/></button>
+      </div>
       <div className="sidebar-foot"><Icon name="shield"/><div><b>{t("Emergency guidance")}</b><span>{t("Follow official local authority instructions. Call 911 for life-threatening emergencies.")}</span></div></div>
     </aside>
 
@@ -337,7 +298,9 @@ function App() {
         <button className="location" onClick={() => go("Settings")} aria-label={t("Change preparedness location")}><Icon name="pin"/><div><small>{t("PREPAREDNESS LOCATION")}</small><b>{locationShort(household)}</b></div><Icon name="chevron" size={14}/></button>
         <div className="header-actions">
           <LocalStatusBadge onClick={() => go("Wildfire Risk")}/>
+          <button type="button" className="command-button" onClick={() => setCommandOpen(true)} aria-label={t("Search screens and actions")}><Icon name="search" size={16}/><span>{t("Search")}</span><kbd>{SHORTCUT}</kbd></button>
           <LanguageSelect/>
+          <ThemeToggle/>
           <button className={`icon-button ${panel === "help" ? "is-open" : ""}`} aria-label={t("Help")} aria-expanded={panel === "help"} onClick={() => setPanel(panel === "help" ? null : "help")}><Icon name="help"/></button>
           <NotificationBell open={panel === "notifications"} onToggle={() => setPanel(panel === "notifications" ? null : "notifications")} userKey={userId ?? "guest"}/>
           {user.signedIn
@@ -348,7 +311,7 @@ function App() {
         {panel === "help" && <HelpPanel onClose={() => setPanel(null)}/>}
       </header>
 
-      <main>
+      <main>{!ready ? <PageSkeleton/> : <>
         {active === "Dashboard" && <Dashboard openScore={() => setScoreOpen(true)}/>}
         {active === "My Household" && <Household onSignIn={() => openAuth("signin")}/>}
         {active === "Wildfire Risk" && <RiskMap go={go}/>}
@@ -359,23 +322,15 @@ function App() {
         {active === "Preparedness Plan" && <PreparednessPlan score={score}/>}
         {active === "Accessibility" && <Accessibility onSignIn={() => openAuth("signin")}/>}
         {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut}/>}
-      </main>
+      </>}</main>
     </div>
     {scoreOpen && <ScoreModal close={() => setScoreOpen(false)}/>}
-    <SensoryAlertHost/>
+    {ready && <SensoryAlertHost/>}
     {menuOpen && <div className="scrim mobile-only" onClick={() => setMenuOpen(false)}/>}
-    <div className="bottom-nav">{[["Dashboard","grid"],["Wildfire Risk","flame"],["Evacuation","route"],["Progress","chart"]] .map(([label,icon])=><button className={active===label?"active":""} onClick={()=>go(label)} key={label}><Icon name={icon as IconName}/><span>{t(label==="Wildfire Risk"?"Risk":label)}</span></button>)}<button onClick={()=>setMenuOpen(true)}><Icon name="menu"/><span>{t("More")}</span></button></div>
+    <ScoreToast score={readiness.score} owner={ready ? userId ?? "guest" : null}/>
+    <BottomNav active={active} onGo={go} onMore={() => setMenuOpen(true)}/>
+    {commandMenu}
   </div>);
-}
-
-function Landing({onStart,onSignIn,onExplore}:{onStart:()=>void;onSignIn:()=>void;onExplore:()=>void}) {
-  const { t } = useI18n();
-  return <div className="landing">
-    <header className="landing-header"><div className="brand"><BrandMark/><div><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></div></div><div><LanguageSelect/><button className="text-button">{t("How it works")}</button><button className="text-button">{t("Preparedness resources")}</button><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div></header>
-    <main className="landing-main"><section className="landing-copy"><Badge tone="orange"><span className="status-dot"/> BUILT FOR CALIFORNIA HOUSEHOLDS</Badge><h1>{t("Be ready before wildfire conditions change.")}</h1><p>{t("Understand your household's readiness, build a clear evacuation plan, and take the next best step with guidance grounded in trusted emergency sources.")}</p><div className="landing-actions"><Button onClick={onStart}>Build my readiness plan <Icon name="arrow"/></Button><Button variant="secondary" onClick={onExplore}>Explore the dashboard</Button></div><div className="trust-row"><span><Icon name="shield"/> {t("Evidence-grounded")}</span><span><Icon name="check"/> {t("Transparent scoring")}</span><span><Icon name="pin"/> {t("Location-aware")}</span></div></section>
-    <section className="landing-preview"><div className="preview-alert"><span><Icon name="flame"/></span><div><small>{t("LOCAL WILDFIRE RISK")}</small><b>{t("Moderate")}</b><p>{t("No active evacuation order near your location.")}</p></div></div><div className="preview-score"><ScoreRing score={72}/><div><Badge>{t("Good preparedness").toUpperCase()}</Badge><h2>{t("Your household has a good start.")}</h2><p>{t("Complete your evacuation plan to improve your score by 8 points.")}</p><div className="progress"><i style={{width:"72%"}}/></div></div></div><div className="preview-actions"><span><Icon name="route"/> {t("Create evacuation plan")} <b>+8</b></span><span><Icon name="box"/> {t("Prepare 72-hour kit")} <b>+6</b></span></div></section></main>
-    <footer className="landing-footer"><span><Icon name="shield"/> {t("In an emergency, follow official local instructions. Call 911 for life-threatening emergencies.")}</span><span>{t("Guidance informed by CAL FIRE · Cal OES · FEMA · Ready.gov")}</span></footer>
-  </div>;
 }
 
 function HouseholdSetup({onComplete}:{onComplete:()=>void}) {
@@ -442,7 +397,7 @@ function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
     <SampleDataNote go={go} examples="The fire map shows live NASA satellite detections; the incident and shelter details beside it are"/>
     <div className="map-layout"><section className="card map-panel"><FireMap/><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
-    <aside className="card risk-side"><span className="kicker">CURRENT LOCAL RISK</span><div className="risk-level"><span>MODERATE</span><i>3</i></div><p>No active evacuation order detected near your selected location.</p><hr/><Info label="Nearest active wildfire" value="Border 2 Fire"/><Info label="Distance" value="42 miles southeast"/><Info label="Fire status" value="18% contained"/><Info label="Last updated" value="8 minutes ago"/><Info label="Evacuation zone" value="No current order"/><Info label="Nearby shelter" value="Canyon Hills · Open"/><Button onClick={()=>go("Evacuation")}>Plan evacuation route <Icon name="arrow"/></Button><div className="verified"><Icon name="shield"/> Verified incident sources</div></aside></div>
+    <aside className="card risk-side"><span className="kicker">LOCAL RISK</span><Badge tone="orange">Example data, not live</Badge><RiskLevel level="moderate"/><p>No active evacuation order detected near your selected location.</p><hr/><Info label="Nearest active wildfire" value="Border 2 Fire"/><Info label="Distance" value="42 miles southeast"/><Info label="Fire status" value="18% contained"/><Info label="Last updated" value="8 minutes ago"/><Info label="Evacuation zone" value="No current order"/><Info label="Nearby shelter" value="Canyon Hills · Open"/><Button onClick={()=>go("Evacuation")}>Plan evacuation route <Icon name="arrow"/></Button><div className="verified"><Icon name="help"/><span>This card is an example. For current incidents, check fire.ca.gov.</span></div></aside></div>
     <FireHistoryPanel/>
   </div>;
 }
@@ -1519,14 +1474,14 @@ function QuizRound({questions,label,timer=false,onFinish,onNewRound,newRoundLabe
     {retrying&&<p className="game-hint">Practice round: retries don't change your best score.</p>}{resultExtra}
   </GameResult></section>;
   const scenario=q.kind==="scenario";
-  return <section className={`card game-card ${scenario&&timed?`pressure-${Math.ceil(seconds/10)}`:""}`}>{scenario&&timed&&<div className="smoke-layer"/>}
+  return <section className={`card game-card ${scenario&&timed?`pressure-${Math.ceil(seconds/10)}`:""}`}>
     <div className="game-top"><div><Badge tone="orange">{`${label} ${String(step+1).padStart(2,"0")}`}</Badge>{q.level&&<Badge tone="gray">{q.level.toUpperCase()}</Badge>}{retrying&&<Badge tone="blue">RETRY</Badge>}</div>
       <div className="timer-control">{timer&&<button className={timed?"on":""} onClick={()=>{setTimed(!timed);setSeconds(30)}}><Icon name="clock" size={14}/> Time pressure {timed?"on":"off"}</button>}{timer&&timed&&<span className={seconds<=10?"urgent":""}>{seconds}s</span>}<span>Score: <b>{points} / {step+(selected!==null?1:0)}</b>{streak>=2&&<> · Streak <b>{streak}</b></>}</span></div></div>
-    {scenario&&<div className="scenario-map"><div className="scenario-fire"><Icon name="flame"/><i/></div><div className="scenario-home"><Icon name="home"/></div><div className="scenario-road"/></div>}
+    {scenario&&<GameScene key={q.key} outcome={selected===null?"pending":selected===q.correct?"safe":"danger"} pressure={timed?1-seconds/30:0}/>}
     <div className="scenario-progress">{list.map((_,i)=><i className={i<=step?"active":""} key={i}/>)}</div>
     <h2>{q.prompt}</h2>
     <div className={`answers ${scenario?"":"myth-answers"}`}>{q.options.map((o,i)=><button className={selected===null?"":i===q.correct?"correct":i===selected?"wrong":"dim"} onClick={()=>pick(i)} key={o}><span>{scenario?String.fromCharCode(65+i):o[0]}</span><b>{o}</b>{selected!==null&&i===q.correct&&<Icon name="check"/>}</button>)}</div>
-    {selected!==null&&<div className={`explanation ${selected===q.correct?"correct":"review"}`}><div><Icon name={selected===q.correct?"check":"help"}/></div><div><b>{selected===q.correct?"Correct":selected===-1?"Time's up. Review the safest action":scenario?"Not quite. Review this choice":`Not quite. It's a ${q.correct===1?"fact":"myth"}`}</b><p>{q.why}</p><div className="source"><Icon name="shield" size={14}/> CAL FIRE Ready for Wildfire · Ready.gov</div></div></div>}
+    {selected!==null&&<div role="status" className={`explanation ${selected===q.correct?"correct":"review"}`}><div><Icon name={selected===q.correct?"check":"help"}/></div><div><b>{selected===q.correct?"Correct":selected===-1?"Time's up. Review the safest action":scenario?"Not quite. Review this choice":`Not quite. It's a ${q.correct===1?"fact":"myth"}`}</b><p>{q.why}</p><div className="source"><Icon name="shield" size={14}/> CAL FIRE Ready for Wildfire · Ready.gov</div></div></div>}
     <div className="game-actions"><span>{scenario?"Pick the safest action.":"Answer quickly to build a streak."}</span><Button onClick={next} disabled={selected===null}>{step===list.length-1?"See final score":"Next question"} <Icon name="arrow"/></Button></div>
   </section>;
 }
@@ -2151,7 +2106,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
       <div><div className="eyebrow">{now.toLocaleDateString(activeLocale, { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
         <h1>{t("{greeting}, {name}.", { greeting: t(greetingFor(now)), name: user.signedIn ? user.firstName : t("Guest") })}</h1>
         <p>{readiness.next.length ? <>{rich("Your household is {ready}.", { ready: <b>{t("{n}% ready", { n: readiness.score })}</b> })} {top.length >= 3 ? t("Your next three tasks would add about {n} points.", { n: topGain }) : tn(readiness.next.length, "{n} task left.", "{n} tasks left.")}</> : t("Every task in your plan is done. Review it before each fire season.")}</p></div>
-      <div className="welcome-actions"><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{countyLabel(profile) || t("Set your location")}</Button><Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
+      <div className="welcome-actions">{!countyLabel(profile) && <Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button>}<Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
     </section>
 
     <div className="status-tiles">
@@ -2162,20 +2117,16 @@ function Dashboard({ openScore }: { openScore: () => void }) {
         </button>)}
     </div>
 
-    <div className="dash-grid">
-      <section className="card readiness-card v2">
-        <div className="card-heading"><div><span className="kicker">{t("HOUSEHOLD READINESS")}</span><h2>{t("Your readiness score")}</h2></div><Badge tone={readiness.band.tone}>{t(readiness.band.label).toUpperCase()}</Badge></div>
-        <div className="readiness-main"><ScoreRing score={score}/><div className="readiness-copy">
-          <div className="score-large">{score}<span>/ 100</span></div>
-          <p>{t(readiness.band.meaning)} {readiness.nextLevel?.tasks.length
-            ? tn(readiness.nextLevel.tasks.length, "{done} of {total} tasks done; {n} more task to reach {level}.", "{done} of {total} tasks done; {n} more tasks to reach {level}.", { done: readiness.doneCount, total: readiness.applicable.length, level: t(readiness.nextLevel.label).toLowerCase() })
-            : t("{done} of {total} tasks done.", { done: readiness.doneCount, total: readiness.applicable.length })}</p>
-          {delta != null && <span className={`score-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`}><Icon name="chart" size={14}/> {t("{delta} in the last 30 days", { delta: delta > 0 ? `+${delta}` : delta })}</span>}
-        </div></div>
-        <div className="mini-categories">{readiness.categories.map((c) => <div key={c.category} title={t("{category}: {done} of {total} tasks", { category: t(c.category), done: c.done, total: c.total })}><span><Icon name={CATEGORY_ICON[c.category]} size={13}/>{t(c.category)}</span><div className="progress"><i style={{ width: `${c.pct}%` }} className={c.pct < 50 ? "low" : ""}/></div><b>{c.pct}%</b></div>)}</div>
-        <div className="readiness-actions"><Button variant="secondary" onClick={openScore}>How is this calculated?</Button><Button variant="ghost" onClick={() => go("Progress")}>Track progress <Icon name="arrow"/></Button></div>
-      </section>
+    <section className="card readiness-card focal">
+      <ReadinessRing readiness={readiness} score={score} icons={CATEGORY_ICON} action={(task) => <TaskAction task={task} compact/>}/>
+      <div className="readiness-foot"><p>{t(readiness.band.meaning)} {readiness.nextLevel?.tasks.length
+        ? tn(readiness.nextLevel.tasks.length, "{done} of {total} tasks done; {n} more task to reach {level}.", "{done} of {total} tasks done; {n} more tasks to reach {level}.", { done: readiness.doneCount, total: readiness.applicable.length, level: t(readiness.nextLevel.label).toLowerCase() })
+        : t("{done} of {total} tasks done.", { done: readiness.doneCount, total: readiness.applicable.length })}
+        {delta != null && <span className={`score-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`}><Icon name="chart" size={14}/> {t("{delta} in the last 30 days", { delta: delta > 0 ? `+${delta}` : delta })}</span>}</p>
+        <div className="readiness-actions"><Button variant="secondary" onClick={openScore}>How is this calculated?</Button><Button variant="ghost" onClick={() => go("Progress")}>Track progress <Icon name="arrow"/></Button></div></div>
+    </section>
 
+    <div className="lower-grid">
       <section className="card next-card">
         <div className="card-heading"><div><span className="kicker">{t("YOUR NEXT STEPS")}</span><h2>{t(top.length ? "Highest-impact tasks" : "You're all set")}</h2></div>{top.length > 0 && <span className="number-chip">{t("{n} to do", { n: readiness.next.length })}</span>}</div>
         {top.length ? <ul className="next-list">{top.map((task) => <li key={task.id}>
@@ -2186,11 +2137,9 @@ function Dashboard({ openScore }: { openScore: () => void }) {
         </li>)}</ul> : <p className="next-empty"><Icon name="check"/> {t("Every task in your plan is complete. Review your plan before fire season and after any household change.")}</p>}
         <Button variant="ghost" onClick={() => go("Preparedness Plan")}>{t("See full plan ({n} to do)", { n: readiness.next.length })} <Icon name="arrow"/></Button>
       </section>
-    </div>
-
-    <div className="lower-grid">
       <LocalOverview go={go}/>
-      <section className="card household-card">
+    </div>
+    <section className="card household-card">
         <div className="card-heading"><div><span className="kicker">{t("HOUSEHOLD SNAPSHOT")}</span><h2>{t("Who and what's ready")}</h2></div><span className="updated">{t("Profile {n}% complete", { n: a.completeness })}</span></div>
         {([
           ["users", "People ready", t("{done} of {total}", { done: [profile.owner, ...profile.members].filter((m) => m.planReady).length, total: a.peopleCount }), a.people === 100],
@@ -2202,8 +2151,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
           <span className={`snapshot-icon ${ok ? "ok" : "todo"}`}><Icon name={icon} size={16}/></span><span>{t(label)}</span><b className={ok ? "" : "warn-text"}>{value}</b><Icon name="chevron" size={13}/>
         </button>)}
         <Button variant="ghost" onClick={() => go("My Household")}>Manage household <Icon name="arrow"/></Button>
-      </section>
-    </div>
+    </section>
   </div>;
 }
 

@@ -1,0 +1,2 @@
+# Single-page app: every page URL (/dashboard, /signin, ...) loads index.html.
+/*    /index.html   200

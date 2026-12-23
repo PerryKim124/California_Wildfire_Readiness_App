@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { supabase, supabaseConfigured } from "./lib/supabase";
+import { appRoot } from "./lib/router";
 import logo from "./assets/CAReady128x.png";
 
 const MIN_PASSWORD = 8;
@@ -12,8 +13,8 @@ const TEST_LOGIN = { typed: "test", email: "test@example.com", password: "readyc
 const resolveLogin = (email: string, password: string) =>
   email.trim().toLowerCase() === TEST_LOGIN.typed && password === TEST_LOGIN.typed ? { email: TEST_LOGIN.email, password: TEST_LOGIN.password } : { email, password };
 
-/** Where password-reset emails send people back to: this app, which finishes the reset. */
-const resetRedirect = () => `${window.location.origin}${window.location.pathname}`;
+/** Where password-reset emails send people back to: the app root, which finishes the reset. */
+const resetRedirect = () => appRoot();
 
 // Rough strength hint shown while typing a new password (guidance only, not a gate beyond length).
 function strength(pw: string): { label: string; tone: "weak" | "ok" | "strong" } {
@@ -67,7 +68,7 @@ export function NewPasswordForm({ submitLabel, onDone }: { submitLabel: string; 
 }
 
 function AuthShell({ children }: { children: React.ReactNode }) {
-  return <div className="auth-page"><div className="auth-card">
+  return <div className="auth-page" role="main"><div className="auth-card">
     <div className="brand"><img className="brand-mark brand-logo" src={logo} alt="" width={38} height={38}/><div><b>ReadyCA</b><small>WILDFIRE READINESS</small></div></div>
     {children}
   </div></div>;
@@ -118,7 +119,7 @@ function Auth({ initialMode = "signin", onBack }: { initialMode?: "signin" | "si
 
   const title = mode === "signin" ? "Welcome back" : mode === "signup" ? "Create your account" : "Reset your password";
   const copy = mode === "signin" ? "Sign in to pick up your readiness plan where you left off." : mode === "signup" ? "Save your household plan and progress across devices." : "Enter your account email and we'll send you a link to choose a new password.";
-  return <div className="auth-page">
+  return <div className="auth-page" role="main">
     <form className="auth-card" onSubmit={submit}>
       <div className="brand"><img className="brand-mark brand-logo" src={logo} alt="" width={38} height={38}/><div><b>ReadyCA</b><small>WILDFIRE READINESS</small></div></div>
       <h1>{title}</h1>

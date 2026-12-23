@@ -4,6 +4,7 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { FireDetection } from "./firms";
+import { prefersReducedMotion } from "./theme";
 
 export const FIRE_STYLE: L.CircleMarkerOptions = { radius: 6, color: "#7f1d1d", weight: 1, fillColor: "#dc2626", fillOpacity: 0.85 };
 export const PRIMARY_ROUTE: L.PolylineOptions = { color: "#1d6047", weight: 5, opacity: 0.9, lineCap: "round", lineJoin: "round" };
@@ -56,8 +57,29 @@ function pin(kind: "home" | "destination", letter: string, label: string) {
 export const homeIcon = pin("home", "H", "Home");
 export const destinationIcon = pin("destination", "D", "Destination");
 
+/** Move the view smoothly, or at once when the person prefers less motion. */
+export function flyToBounds(map: L.Map, bounds: L.LatLngBounds, options: L.FitBoundsOptions, first: boolean) {
+  // The first view is set directly so an emergency map never opens mid-flight.
+  if (first || prefersReducedMotion()) map.fitBounds(bounds, options);
+  else map.flyToBounds(bounds, { ...options, duration: 0.9 });
+}
+
+/** Draw a route from its start once. The line itself is on the map right away underneath. */
+export function drawRoute(line: L.Polyline) {
+  const path = line.getElement() as SVGPathElement | undefined;
+  if (!path || !path.animate || line.options.dashArray || prefersReducedMotion()) return;
+  const length = path.getTotalLength();
+  path.animate([{ strokeDasharray: `${length} ${length}`, strokeDashoffset: length }, { strokeDasharray: `${length} ${length}`, strokeDashoffset: 0 }], { duration: 1100, easing: "cubic-bezier(.4,0,.2,1)" });
+}
+
+/** A pulsing ring to set off a fire marker; decorative, so it ignores clicks. */
+export const firePulse = (size: number) => L.divIcon({ className: "fire-pulse", iconSize: [size, size] });
+/** Pulse only this many, so a day with thousands of detections stays smooth. */
+export const MAX_PULSES = 40;
+
 /** One red circle per satellite detection, with a short hover label. */
 export function addFires(layer: L.LayerGroup, fires: FireDetection[]) {
+  fires.slice(0, MAX_PULSES).forEach((f) => L.marker([f.latitude, f.longitude], { icon: firePulse(26), interactive: false, keyboard: false }).addTo(layer));
   for (const f of fires) {
     const where = f.nearest ? ` · ${f.nearest.miles} mi ${f.nearest.direction} of ${escapeHtml(f.nearest.name)}` : "";
     L.circleMarker([f.latitude, f.longitude], FIRE_STYLE).bindTooltip(`Satellite fire detection${where}`, { direction: "top", offset: [0, -6] }).addTo(layer);
