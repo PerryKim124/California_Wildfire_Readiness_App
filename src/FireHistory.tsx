@@ -14,12 +14,12 @@ function seasonRange(s: FireSeason) {
   return s.start === s.end ? MONTHS_LONG[s.start] : `${MONTHS_LONG[s.start]} through ${MONTHS_LONG[s.end]}`;
 }
 
-type Bar = { label: string; value: number; tooltip: string; muted?: boolean };
+export type Bar = { label: string; value: number; tooltip: string; muted?: boolean };
 
 // Single-series bar chart drawn with plain elements. Each column is focusable and
 // shows a tooltip on hover or keyboard focus; the "Show as table" toggle gives the
 // same numbers without relying on the bars or their color.
-function BarChart({ title, caption, bars, labelHeading, unit }: { title: string; caption: string; bars: Bar[]; labelHeading: string; unit: string }) {
+export function BarChart({ title, caption, bars, labelHeading, unit }: { title: string; caption: string; bars: Bar[]; labelHeading: string; unit: string }) {
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
   const max = Math.max(1, ...bars.map((b) => b.value));

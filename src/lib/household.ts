@@ -167,12 +167,9 @@ export function demoProfile(): HouseholdProfile {
       ],
       activePlanId: "demo-west",
     },
-    // Sample progress so the Progress tracker has history to show: a few manual tasks done over
-    // the past months and the scores along the way (today's score is computed live).
-    plan: {
-      done: { "comm-alerts": daysAgo(118), "evac-zone": daysAgo(71), "def-roof": daysAgo(34) },
-      history: [{ date: daysAgo(130), score: 12 }, { date: daysAgo(118), score: 18 }, { date: daysAgo(92), score: 23 }, { date: daysAgo(71), score: 28 }, { date: daysAgo(34), score: 31 }],
-    },
+    // No invented history: the sample's score history starts the day someone opens it, and
+    // grows only from what they change, like a real account.
+    plan: { done: {}, history: [] },
     resources: {
       ...p.resources,
       "Fire extinguisher": ready("1", "Garage cabinet"), "Smoke alarms": ready("4", "Throughout home"), "Carbon monoxide detector": ready("2", "Hallways"),
@@ -185,11 +182,6 @@ export function demoProfile(): HouseholdProfile {
   };
 }
 
-/** Local date (YYYY-MM-DD) n days before today, for sample data. */
-function daysAgo(n: number) {
-  const d = new Date(Date.now() - n * 86_400_000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 // ---- evacuation plans --------------------------------------------------------
 

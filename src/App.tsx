@@ -30,7 +30,7 @@ import { navigate, pathForPage, restoreScroll, currentRoute, useRoute } from "./
 import { prefersReducedMotion, setFireEffects, toggleTheme, useFireEffects, useTheme } from "./lib/theme";
 import Auth, { NewPasswordForm, ResetPassword } from "./Auth";
 import FireMap from "./FireMap";
-import FireHistoryPanel from "./FireHistory";
+import FireHistoryPanel, { BarChart, type Bar } from "./FireHistory";
 import { MONTHS, MONTHS_LONG, inSeason, loadFireHistory, summarize, type FireSeason, type HistorySummary } from "./lib/fireHistory";
 import { improvementPaths, phrase } from "./lib/paths";
 import { SOURCES, SOURCE_ORGS, type SourceOrg } from "./lib/sources";
@@ -385,21 +385,63 @@ function greetingFor(date: Date) {
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-// Incident, route, and shelter details on these pages are San Diego County examples
-// until a live data source is connected; say so when the household lives elsewhere.
-function SampleDataNote({ go, examples = "The map, incidents, and shelters below are" }: { go:(n:string)=>void; examples?: string }) {
-  const { profile } = useHousehold();
-  if (profile.location.county === "San Diego") return null;
-  return <div className="sample-note"><Icon name="help"/><span>{profile.location.county?`Live incident and route data for ${countyLabel(profile)} isn't connected yet. ${examples} San Diego County examples.`:`Set your location to personalize this page. ${examples} San Diego County examples.`}</span><button className="text-button" onClick={()=>go("Settings")}>{profile.location.county?"Change location":"Set location"}</button></div>;
-}
 
 function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
-    <SampleDataNote go={go} examples="The fire map shows live NASA satellite detections; the incident and shelter details beside it are"/>
     <div className="map-layout"><section className="card map-panel"><FireMap/><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
-    <aside className="card risk-side"><span className="kicker">LOCAL RISK</span><Badge tone="orange">Example data, not live</Badge><RiskLevel level="moderate"/><p>No active evacuation order detected near your selected location.</p><hr/><Info label="Nearest active wildfire" value="Border 2 Fire"/><Info label="Distance" value="42 miles southeast"/><Info label="Fire status" value="18% contained"/><Info label="Last updated" value="8 minutes ago"/><Info label="Evacuation zone" value="No current order"/><Info label="Nearby shelter" value="Canyon Hills · Open"/><Button onClick={()=>go("Evacuation")}>Plan evacuation route <Icon name="arrow"/></Button><div className="verified"><Icon name="help"/><span>This card is an example. For current incidents, check fire.ca.gov.</span></div></aside></div>
+    <LiveFirePanel go={go}/></div>
     <FireHistoryPanel/>
   </div>;
+}
+
+// Wildfire Risk side panel. Everything in it comes from live NASA FIRMS satellite detections
+// and the household's own home location and alert radius: it never names an incident, a
+// containment figure, or a risk level that ReadyCA doesn't actually know.
+const RADIUS_CHOICES = [15, 25, 50, 100];
+const DISTANCE_BINS: [number, number, string][] = [[0, 15, "0–15"], [15, 50, "15–50"], [50, 100, "50–100"], [100, 200, "100–200"], [200, Infinity, "200+"]];
+function LiveFirePanel({ go }: { go: (n: string) => void }) {
+  const { update } = useHousehold();
+  const s = useLocalFireStatus();
+  const { t, tn } = useI18n();
+  const setRadius = (miles: number) => update((p) => ({ ...p, preferences: { ...p.preferences, fireRadiusMiles: miles } }));
+  const ranked = "ranked" in s && s.ranked ? s.ranked : [];
+  const at = "at" in s ? s.at : null;
+  const head = s.state === "near" ? { tone: "orange", title: t("Fire detected {miles} mi {dir} of home", { miles: Math.round(s.nearest!.miles), dir: t(s.direction) }) }
+    : s.state === "watch" ? { tone: "orange", title: tn(s.nearby!, "{n} fire detection within {radius} mi", "{n} fire detections within {radius} mi", { radius: s.radius }) }
+    : s.state === "clear" ? { tone: "green", title: t("No fire detections within {radius} mi", { radius: s.radius }) }
+    : s.state === "error" ? { tone: "gray", title: t("Live fire data is unavailable right now") }
+    : s.state === "no-location" ? { tone: "gray", title: t("Set your location to see fires near you") }
+    : { tone: "gray", title: t("Checking live fire detections…") };
+  const bars: Bar[] = DISTANCE_BINS.map(([lo, hi, label]) => {
+    const n = ranked.filter((r) => r.miles >= lo && r.miles < hi).length;
+    return { label, value: n, muted: lo >= s.radius, tooltip: tn(n, "{n} detection {range} mi from home", "{n} detections {range} mi from home", { range: label }) };
+  });
+  return <aside className="card risk-side live-fire">
+    <span className="kicker">{t("NEAR YOUR HOME")}</span>
+    <Badge tone={head.tone === "gray" ? "blue" : head.tone as "green" | "orange"}>{t("Live · NASA satellites, last 24 hours")}</Badge>
+    <h3 className={`live-fire-head ${head.tone}`}>{head.title}</h3>
+    {s.state === "no-location" && <Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button>}
+    {(s.state === "near" || s.state === "watch" || s.state === "clear") && <>
+      <div className="radius-pick"><span id="radius-label">{t("Alert radius")}</span>
+        <div className="segmented small" role="radiogroup" aria-labelledby="radius-label">{RADIUS_CHOICES.map((r) => <button key={r} type="button" role="radio" aria-checked={s.radius === r} className={s.radius === r ? "active" : ""} onClick={() => setRadius(r)}>{r} mi</button>)}</div>
+        <small>{t("Also used for your fire notifications.")}</small></div>
+      <BarChart title={t("Detections by distance from home")} caption={tn(ranked.length, "{n} detection in California · miles from home", "{n} detections in California · miles from home")} bars={bars} labelHeading={t("Miles from home")} unit={t("Detections")}/>
+      {ranked.length > 0 && at && <div className="nearest-fires"><b>{t("Nearest detections")}</b><ol>{ranked.slice(0, 5).map((r) => <li key={r.f.id}>
+        <span className={`nf-dist ${r.miles <= s.radius ? "in" : ""}`}>{Math.round(r.miles)} mi</span>
+        <div><b>{t(directionTo(at, [r.f.latitude, r.f.longitude]))}{r.f.nearest ? t(" near {place}", { place: r.f.nearest.name }) : ""}</b>
+          <small>{r.f.acquiredAt ? t("Seen {when}", { when: timeAgo(r.f.acquiredAt, t) }) : t("Time not reported")}{r.f.confidence != null ? ` · ${t("{n}% confidence", { n: r.f.confidence })}` : ""}</small></div>
+      </li>)}</ol></div>}
+      {"approximate" in s && s.approximate && <p className="live-note"><Icon name="pin" size={14}/> {t("Distances are from the center of your city.")} <button type="button" className="text-button" onClick={() => go("Evacuation")}>{t("Pin your exact home")}</button></p>}
+      {"retrievedAt" in s && s.retrievedAt && <p className="live-note"><Icon name="clock" size={14}/> {t("Updated {when}", { when: timeAgo(s.retrievedAt, t) })}</p>}
+    </>}
+    <hr/>
+    <p className="live-note">{t("Satellites detect heat, not official incidents. For evacuation orders and containment, check official sources:")}</p>
+    <div className="live-links">
+      <a href="https://protect.genasys.com/" target="_blank" rel="noreferrer">{t("Evacuation orders & zones")} <Icon name="arrow" size={14}/></a>
+      <a href="https://www.fire.ca.gov/incidents" target="_blank" rel="noreferrer">{t("CAL FIRE active incidents")} <Icon name="arrow" size={14}/></a>
+    </div>
+    <Button onClick={() => go("Evacuation")}>{t("Plan evacuation route")} <Icon name="arrow"/></Button>
+  </aside>;
 }
 
 // ---- evacuation planning -------------------------------------------------------
@@ -939,8 +981,10 @@ function EmptyState({icon,title,copy}:{icon:IconName;title:string;copy:string}) 
 
 // ---- household pages --------------------------------------------------------
 
-function HouseholdOverview() {
+function HouseholdOverview({ onOpen }: { onOpen: (section: string) => void }) {
   const { profile } = useHousehold();
+  const { go } = useReadiness();
+  const [focus, setFocus] = useState<number | null>(null);
   const a = analyzeHousehold(profile);
   const [simulation,setSimulation]=useState(false);
   const readiness=[["People",a.people,"users"],["Pets",a.pets,"pet"],["Transportation",a.transportation,"car"],["Communication",a.communication,"phone"],["Resources",a.resources,"box"]] as [string,number,IconName][];
@@ -948,7 +992,11 @@ function HouseholdOverview() {
   const [strongest,weakest]=[ranked[0],ranked[ranked.length-1]];
   // Radar vertices (outer ring) in label order: people, pets, transport, resources, communication, evacuation.
   const axes:[number,number,number][]=[[110,18,a.people],[190,60,a.pets],[190,138,a.transportation],[110,178,a.resources],[30,138,a.communication],[30,60,a.evacuation]];
-  const radar=axes.map(([x,y,v])=>{const r=Math.max(v,4)/100;return `${Math.round(110+(x-110)*r)},${Math.round(98+(y-98)*r)}`}).join(" ");
+  const at=([x,y,v]:[number,number,number])=>{const r=Math.max(v,4)/100;return [Math.round(110+(x-110)*r),Math.round(98+(y-98)*r)]};
+  const radar=axes.map((p)=>at(p).join(",")).join(" ");
+  // Each radar point: its label, the household section it opens, and its label position class.
+  const axisInfo:[string,string,string][]=[["People","People","r-people"],["Pets","Pets","r-pets"],["Transport","Transportation","r-transport"],["Supplies","Resources","r-resources"],["Communication","Communication","r-communication"],["Evacuation","Evacuation","r-evacuation"]];
+  const openAxis=(target:string)=>target==="Evacuation"?go("Evacuation"):onOpen(target);
   const success=Math.round(ranked.reduce((s,[,v])=>s+v,0)/ranked.length);
   const tone=(v:number)=>v>=80?"green":"orange";
   const checks:[string,string,string][]=[
@@ -959,9 +1007,9 @@ function HouseholdOverview() {
     ["Resource coverage",`${a.resources}%`,tone(a.resources)],
   ];
   return <div className="household-overview">
-    <div className="household-scoreboard">{readiness.map(([label,value,icon])=><article key={label}><span><Icon name={icon}/></span><div><small>{label.toUpperCase()}</small><b>{value}%</b></div><div className="progress"><i style={{width:`${value}%`}}/></div></article>)}</div>
+    <div className="household-scoreboard">{readiness.map(([label,value,icon])=><button type="button" className="hs-tile" key={label} onClick={()=>onOpen(label)} aria-label={`${label}: ${value}%. Open ${label}`}><span><Icon name={icon}/></span><div><small>{label.toUpperCase()}</small><b>{value}%</b></div><div className="progress"><i style={{width:`${value}%`}}/></div></button>)}</div>
     <div className="twin-grid">
-      <section className="twin-radar"><div><span className="kicker">DYNAMIC HOUSEHOLD MODEL</span><h3>Readiness balance</h3><p>{strongest[0]} is your strongest area ({strongest[1]}%). {weakest[1]<100?`${weakest[0]} creates the most exposure (${weakest[1]}%).`:"Every area is fully covered."}</p></div><div className="household-radar"><svg viewBox="0 0 220 190"><g className="radar-grid"><polygon points="110,18 190,60 190,138 110,178 30,138 30,60"/><polygon points="110,46 163,74 163,124 110,150 57,124 57,74"/><line x1="110" y1="18" x2="110" y2="98"/><line x1="190" y1="60" x2="110" y2="98"/><line x1="190" y1="138" x2="110" y2="98"/><line x1="110" y1="178" x2="110" y2="98"/><line x1="30" y1="138" x2="110" y2="98"/><line x1="30" y1="60" x2="110" y2="98"/></g><polygon className="radar-value" points={radar}/></svg><span className="radar-l r-people">People</span><span className="radar-l r-pets">Pets</span><span className="radar-l r-transport">Transport</span><span className="radar-l r-resources">Supplies</span><span className="radar-l r-communication">Communication</span><span className="radar-l r-evacuation">Evacuation</span></div></section>
+      <section className="twin-radar"><div><span className="kicker">DYNAMIC HOUSEHOLD MODEL</span><h3>Readiness balance</h3><p>{strongest[0]} is your strongest area ({strongest[1]}%). {weakest[1]<100?`${weakest[0]} creates the most exposure (${weakest[1]}%).`:"Every area is fully covered."}</p></div><div className="household-radar"><svg viewBox="0 0 220 190"><g className="radar-grid"><polygon points="110,18 190,60 190,138 110,178 30,138 30,60"/><polygon points="110,46 163,74 163,124 110,150 57,124 57,74"/><line x1="110" y1="18" x2="110" y2="98"/><line x1="190" y1="60" x2="110" y2="98"/><line x1="190" y1="138" x2="110" y2="98"/><line x1="110" y1="178" x2="110" y2="98"/><line x1="30" y1="138" x2="110" y2="98"/><line x1="30" y1="60" x2="110" y2="98"/></g><polygon className="radar-value" points={radar}/>{axes.map((p,i)=>{const [x,y]=at(p);return <g key={i} className={focus===i?"radar-pt on":"radar-pt"}><line x1="110" y1="98" x2={p[0]} y2={p[1]}/><circle cx={x} cy={y} r={focus===i?5.5:3.5}/></g>})}</svg>{axisInfo.map(([label,target,cls],i)=><button type="button" key={label} className={`radar-l ${cls} ${focus===i?"on":""}`} onMouseEnter={()=>setFocus(i)} onMouseLeave={()=>setFocus(null)} onFocus={()=>setFocus(i)} onBlur={()=>setFocus(null)} onClick={()=>openAxis(target)} aria-label={`${label}: ${axes[i][2]}%. Open ${target}`}>{label}{focus===i&&<b>{axes[i][2]}%</b>}</button>)}</div></section>
       <aside className="command-insights"><span className="kicker">READINESS INSIGHTS</span><h3>{a.gaps.length?`${Math.min(a.gaps.length,3)} ways to strengthen your household`:"Your household plan is complete"}</h3>{a.gaps.slice(0,3).map((gap,i)=><article key={gap.title}><span className={`insight-rank rank-${i}`}>{i+1}</span><div><b>{gap.title}</b><p>{gap.copy}</p></div><strong>{gap.points?`+${gap.points} pts`:"Setup"}</strong></article>)}</aside>
     </div>
     <section className={`evac-simulation ${simulation?"has-result":""}`}><div className="simulation-copy"><span className="simulation-icon"><Icon name="route"/></span><div><span className="kicker">HOUSEHOLD IMPACT SIMULATION</span><h3>How prepared are we if evacuation happens right now?</h3><p>Test your current people, pet, communication, vehicle, and supply readiness together.</p></div></div><Button onClick={()=>setSimulation(!simulation)}>{simulation?"Close results":"Run Evacuation Simulation"} <Icon name="arrow"/></Button>
@@ -1154,7 +1202,7 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
           <div className="gap-grid">{[...gaps].sort((x,y)=>y.impact-x.impact).slice(0,3).map(item=><article className={`gap-card ${statusOf(item.name)}`} key={item.name}><div><span className="gap-icon"><Icon name={statusOf(item.name)==="attention"?"clock":"box"}/></span><Badge tone="orange">{statusOf(item.name)==="attention"?"CHECK QUANTITY":"MISSING ITEM"}</Badge></div><h4>{item.name}</h4><p>{item.why}</p><div className="gap-impact"><span>Readiness impact</span><b>+{item.impact} pts</b></div><Button variant="secondary" onClick={()=>setResource(item.name,{status:"ready"})}>{statusOf(item.name)==="attention"?"Update supply":"Add to inventory"} <Icon name="arrow" size={14}/></Button><ShopForNeeds needs={needsForResource(item.name)} label="Find it"/></article>)}</div>
           {gaps.length===0&&<div className="all-ready"><Icon name="check"/><div><b>Your tracked resources are ready</b><span>Continue checking expiration dates and inspecting supplies every six months.</span></div></div>}
         </section>
-      </div>:section==="Overview"?<HouseholdOverview/>:section==="People"?<PeopleModule/>:section==="Pets"?<PetsModule/>:section==="Transportation"?<TransportationModule/>:<CommunicationModule/>}
+      </div>:section==="Overview"?<HouseholdOverview onOpen={setSection}/>:section==="People"?<PeopleModule/>:section==="Pets"?<PetsModule/>:section==="Transportation"?<TransportationModule/>:<CommunicationModule/>}
       {section==="Resources"&&<div className="insight"><Icon name="spark"/><div><b>Inventory insights improve your plan</b><span>ReadyCA uses your resource status to surface missing supplies, expiration risks, and score opportunities.</span></div></div>}
       <SaveStatus onSignIn={onSignIn}/>
     </section></div>
@@ -1947,7 +1995,7 @@ function useLocalFireStatus() {
   const ranked = fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((a, b) => a.miles - b.miles);
   const nearby = ranked.filter((r) => r.miles <= radius);
   const nearest = ranked[0] ?? null;
-  return { state: nearby.length ? (nearby[0].miles <= 15 ? "near" as const : "watch" as const) : "clear" as const, radius, nearby: nearby.length, nearest, direction: nearest ? directionTo(at, [nearest.f.latitude, nearest.f.longitude]) : "", retrievedAt, approximate: home.approximate };
+  return { state: nearby.length ? (nearby[0].miles <= 15 ? "near" as const : "watch" as const) : "clear" as const, radius, nearby: nearby.length, nearest, direction: nearest ? directionTo(at, [nearest.f.latitude, nearest.f.longitude]) : "", retrievedAt, approximate: home.approximate, ranked, at };
 }
 
 // Header badge: the live local fire status (it used to always say "MODERATE RISK").
