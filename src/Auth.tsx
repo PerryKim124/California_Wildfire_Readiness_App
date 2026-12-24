@@ -5,14 +5,6 @@ import logo from "./assets/CAReady128x.png";
 
 const MIN_PASSWORD = 8;
 
-// CHANGE 32: TEMPORARY test login. Typing test / test on the sign-in form signs in to a shared
-// test account. Supabase needs a real email format and a longer password, so the form swaps them
-// in. These values are public (they ship to every browser): keep no real data in that account.
-// To turn this off, delete this block and its use in submit(), and delete the user in Supabase.
-const TEST_LOGIN = { typed: "test", email: "test@example.com", password: "readyca-test-login" };
-const resolveLogin = (email: string, password: string) =>
-  email.trim().toLowerCase() === TEST_LOGIN.typed && password === TEST_LOGIN.typed ? { email: TEST_LOGIN.email, password: TEST_LOGIN.password } : { email, password };
-
 /** Where password-reset emails send people back to: the app root, which finishes the reset. */
 const resetRedirect = () => appRoot();
 
@@ -111,7 +103,7 @@ function Auth({ initialMode = "signin", onBack }: { initialMode?: "signin" | "si
       // With email confirmation on, Supabase returns a user but no session yet.
       else if (!data.session) setMessage({ tone: "info", text: "Check your email for a confirmation link, then sign in." });
     } else {
-      const { error } = await supabase.auth.signInWithPassword(resolveLogin(email, password));
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) setMessage({ tone: "error", text: error.message });
     }
     setLoading(false);
@@ -126,9 +118,8 @@ function Auth({ initialMode = "signin", onBack }: { initialMode?: "signin" | "si
       <p>{copy}</p>
       {!supabaseConfigured && <div className="auth-message error">Login isn't connected yet. Add your Supabase URL and anon key to <code>.env.local</code> and restart the dev server.</div>}
       {mode === "signup" && <label>Your name<input type="text" required maxLength={60} autoComplete="name" value={name} onChange={e => setName(e.target.value)}/></label>}
-      {/* CHANGE 33: Sign-in allows plain text and 4 characters so "test" can be typed. Sign-up and password reset stay strict. */}
-      <label>Email<input type={mode === "signin" ? "text" : "email"} inputMode="email" autoCapitalize="none" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)}/></label>
-      {mode !== "forgot" && <label>Password<input type="password" required minLength={mode === "signin" ? 4 : 6} autoComplete={mode === "signin" ? "current-password" : "new-password"} value={password} onChange={e => setPassword(e.target.value)}/></label>}
+      <label>Email<input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)}/></label>
+      {mode !== "forgot" && <label>Password<input type="password" required minLength={6} autoComplete={mode === "signin" ? "current-password" : "new-password"} value={password} onChange={e => setPassword(e.target.value)}/></label>}
       {mode === "signin" && <button type="button" className="text-button forgot-link" onClick={() => switchTo("forgot")}>Forgot password?</button>}
       {message && <div className={`auth-message ${message.tone}`} role={message.tone === "error" ? "alert" : "status"}>{message.text}</div>}
       <button className="btn btn-primary" type="submit" disabled={loading || !supabaseConfigured}><span>{loading ? "Please wait…" : mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}</span></button>

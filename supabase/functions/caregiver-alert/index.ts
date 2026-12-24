@@ -127,19 +127,45 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 // CHANGE 27: The designation notice. It only receives names, so medical notes, medications and
 // addresses can't end up in it by mistake.
+// Short sections with headings and bullets, so it can be read at a glance.
 function designationEmail({ account, person, isSelf, caregiver }: Names): Message {
-  const paragraphs = [
-    caregiver ? `Hello ${caregiver},` : "Hello,",
-    isSelf ? `${account} has named you as their emergency caregiver in ReadyCA, a wildfire readiness app for California households.`
-      : `${account} has named you as the emergency caregiver for ${person} in ReadyCA, a wildfire readiness app for California households.`,
-    `This means they're counting on you to help ${isSelf ? "them" : person} prepare for a wildfire and leave safely if there is an evacuation. It's a good idea to talk with them about their plan and how to reach each other.`,
-    "This is not an emergency alert, and you don't need to do anything right now. In an emergency, call 911 and follow instructions from local officials.",
-    `If you have questions, or didn't expect this, reply to this email to reach ${account}.`,
+  const them = isSelf ? "them" : person;
+  const their = isSelf ? "their" : `${person}'s`;
+  const greeting = caregiver ? `Hi ${caregiver},` : "Hi,";
+  const lead = isSelf ? `${account} chose you as their emergency caregiver in ReadyCA, a wildfire readiness app for California.`
+    : `${account} chose you as the emergency caregiver for ${person} in ReadyCA, a wildfire readiness app for California.`;
+  const sections: { heading: string; items: string[] }[] = [
+    { heading: "What this means", items: [
+      `If a wildfire threatens ${their} area, they're counting on you to help ${them} get ready and leave safely.`,
+      "This is not an emergency. You don't need to do anything right now.",
+    ] },
+    { heading: "Good next steps", items: [
+      `Talk with ${account} about ${their} evacuation plan.`,
+      "Agree on how you'll reach each other if phones or roads are down.",
+    ] },
   ];
+  const emergency = "In an emergency, call 911 and follow instructions from local officials.";
+  const unexpected = `Didn't expect this? Contact ${account} directly.`;
+  const footer = `Sent by ReadyCA on behalf of ${account}.`;
+
+  const plain = [greeting, lead,
+    ...sections.map((s) => `${s.heading.toUpperCase()}\n${s.items.map((i) => `- ${i}`).join("\n")}`),
+    emergency, unexpected, `--\n${footer}`].join("\n\n");
+
+  const e = escapeHtml;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;color:#1f2937;max-width:560px">`
+    + `<p style="margin:0 0 12px">${e(greeting)}</p>`
+    + `<p style="margin:0 0 20px;font-size:18px"><strong>${e(lead)}</strong></p>`
+    + sections.map((s) => `<p style="margin:0 0 6px;font-weight:bold;color:#9a3412">${e(s.heading)}</p>`
+      + `<ul style="margin:0 0 18px;padding-left:22px">${s.items.map((i) => `<li style="margin:0 0 4px">${e(i)}</li>`).join("")}</ul>`).join("")
+    + `<p style="margin:0 0 16px;padding:12px 14px;background:#fef2f2;border-left:4px solid #dc2626"><strong>${e(emergency)}</strong></p>`
+    + `<p style="margin:0 0 20px">${e(unexpected)}</p>`
+    + `<p style="margin:0;font-size:13px;color:#6b7280">${e(footer)}</p></div>`;
+
   return {
-    subject: isSelf ? `${account} named you as their emergency caregiver` : `${account} named you as emergency caregiver for ${person}`,
-    text: paragraphs.join("\n\n"),
-    html: `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#1f2937;max-width:560px">${paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("")}</div>`,
+    subject: isSelf ? `${account} chose you as their emergency caregiver` : `${account} chose you as emergency caregiver for ${person}`,
+    text: plain,
+    html,
   };
 }
 
