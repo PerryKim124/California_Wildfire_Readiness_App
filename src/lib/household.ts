@@ -40,6 +40,10 @@ export type PlanRecord = { done: Record<string, string>; history: { date: string
 export type Preferences = { fireAlerts: boolean; fireRadiusMiles: number; planReminders: boolean; seasonReminders: boolean };
 export const DEFAULT_PREFERENCES: Preferences = { fireAlerts: true, fireRadiusMiles: 50, planReminders: true, seasonReminders: true };
 /** The evacuation planner: one starting point and up to MAX_EVAC_PLANS destinations. */
+/** Where caregiver fire alerts measure from. The browser keeps it in step with the home location
+ *  (the exact pin, or the city center), because the server can't look addresses up itself. */
+export type AlertPoint = { lat: number; lng: number; approximate: boolean };
+
 export type EvacuationMap = { home: MapPlace | null; plans: EvacPlan[]; activePlanId: string | null };
 
 export type HouseholdProfile = {
@@ -59,6 +63,7 @@ export type HouseholdProfile = {
   preferences: Preferences;
   /** Accessibility page: ability-based evacuation, alert channels, medical equipment, medications. */
   access: AccessPlan;
+  alertPoint: AlertPoint | null;
 };
 
 export const OWNER_ID = "owner";
@@ -126,6 +131,7 @@ export function emptyProfile(): HouseholdProfile {
     plan: { done: {}, history: [] },
     preferences: { ...DEFAULT_PREFERENCES },
     access: emptyAccessPlan(),
+    alertPoint: null,
   };
 }
 
@@ -277,7 +283,14 @@ export function normalizeProfile(raw: unknown): HouseholdProfile {
     },
     preferences: { ...DEFAULT_PREFERENCES, ...(r.preferences && typeof r.preferences === "object" ? r.preferences : {}) },
     access: normalizeAccess(r.access),
+    alertPoint: normalizeAlertPoint(r.alertPoint),
   };
+}
+
+function normalizeAlertPoint(raw: unknown): AlertPoint | null {
+  const p = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  if (!p || typeof p.lat !== "number" || typeof p.lng !== "number" || Math.abs(p.lat) > 90 || Math.abs(p.lng) > 180) return null;
+  return { lat: p.lat, lng: p.lng, approximate: p.approximate === true };
 }
 
 export const newPet = (name: string, species: Pet["species"], age: number | null): Pet => ({ id: newId(), name, species, age, checks: noChecks() });

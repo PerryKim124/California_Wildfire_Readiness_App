@@ -19,6 +19,8 @@ export type Caregiver = {
   /** When the caregiver was last emailed (ISO 8601), and the address it went to. */
   notifiedAt: string | null;
   notifiedEmail: string;
+  /** Opt-in: email this caregiver when satellites detect fire within the alert radius of home. */
+  fireAlerts: boolean;
 };
 
 /** One person's ability-based evacuation profile. Keyed by member id (OWNER_ID for the account holder). */
@@ -89,7 +91,7 @@ export type AccessPlan = {
   medChecks: Record<string, boolean>;
 };
 
-export const emptyCaregiver = (): Caregiver => ({ name: "", relationship: "", email: "", notifiedAt: null, notifiedEmail: "" });
+export const emptyCaregiver = (): Caregiver => ({ name: "", relationship: "", email: "", notifiedAt: null, notifiedEmail: "", fireAlerts: false });
 export const emptyPersonAccess = (): PersonAccess => ({ needs: [], transport: "", helper: "", backupHelper: "", leaveAt: "warning", medicalNotes: "", notes: "", practicedAt: null, caregiver: emptyCaregiver() });
 export const emptyAccessPlan = (): AccessPlan => ({ people: {}, channels: {}, devices: [], medications: [], power: { medicalBaseline: false, utilityNotified: false, backupSource: false, chargingPlan: false }, medChecks: {} });
 
@@ -311,7 +313,7 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object"
 // caregiver, so they get an empty one when read; no database backfill is needed.
 function normalizeCaregiver(raw: unknown): Caregiver {
   const c = obj(raw);
-  return { ...c, name: str(c.name), relationship: str(c.relationship), email: str(c.email), notifiedAt: typeof c.notifiedAt === "string" ? c.notifiedAt : null, notifiedEmail: str(c.notifiedEmail) };
+  return { ...c, name: str(c.name), relationship: str(c.relationship), email: str(c.email), notifiedAt: typeof c.notifiedAt === "string" ? c.notifiedAt : null, notifiedEmail: str(c.notifiedEmail), fireAlerts: c.fireAlerts === true };
 }
 
 // CHANGE 7: Every object below starts from what was saved ("...r", "...p", "...d", "...m") and

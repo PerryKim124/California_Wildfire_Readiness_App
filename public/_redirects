@@ -1,2 +1,6 @@
 # Single-page app: every page URL (/dashboard, /signin, ...) loads index.html.
+# CAL FIRE's public incident list, forwarded by Netlify because CAL FIRE doesn't allow
+# browser requests from other sites. Must come before the catch-all below.
+/api/calfire/*    https://incidents.fire.ca.gov/umbraco/api/IncidentApi/:splat    200
+
 /*    /index.html   200

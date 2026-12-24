@@ -16,6 +16,10 @@ export default defineConfig(({ mode }) => {
   const serverEnv = loadEnv(mode, process.cwd(), '')
   const firmsMapKey = serverEnv.FIRMS_MAP_KEY
   const translateKey = serverEnv.GOOGLE_TRANSLATE_API_KEY
+  // CAL FIRE's incident list, forwarded like public/_redirects does on Netlify.
+  const calfireProxy = {
+    '/api/calfire': { target: 'https://incidents.fire.ca.gov', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/api\/calfire/, '/umbraco/api/IncidentApi') },
+  }
 
   return {
     base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
@@ -42,6 +46,7 @@ react(),
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
+      proxy: calfireProxy,
       watch: {
         ignored: [
           '**/.figma/**',
@@ -49,6 +54,7 @@ react(),
       },
     },
     preview: {
+      proxy: calfireProxy,
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
       port: parseInt(process.env.PORT || '8443'),
     },

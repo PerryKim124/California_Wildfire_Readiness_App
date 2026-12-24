@@ -39,6 +39,8 @@ import EvacuationMap, { type PickTarget } from "./EvacuationMap";
 import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
 import { getCaliforniaFires, type FireDetection } from "./lib/firms";
+import { getIncidents, type Incident } from "./lib/calfire";
+import { aqiLevel, getAirQuality, type AirQuality } from "./lib/airQuality";
 import { describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
 import { activeLocale, useI18n } from "./lib/i18n";
 import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
@@ -281,6 +283,7 @@ function App() {
   if (route.entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
 
   return withContext(<div className="app">
+    <AlertPointSync/>
     <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
       <button type="button" className="brand" onClick={() => go("Dashboard")} aria-label={t("ReadyCA dashboard")}><BrandMark/><span><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></span></button>
       <SidebarNav active={active} onGo={go}/>
@@ -390,6 +393,7 @@ function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
     <div className="map-layout"><section className="card map-panel"><FireMap/><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
     <LiveFirePanel go={go}/></div>
+    <div className="risk-extra"><IncidentsCard/><AirQualityCard/></div>
     <FireHistoryPanel/>
   </div>;
 }
@@ -442,6 +446,58 @@ function LiveFirePanel({ go }: { go: (n: string) => void }) {
     </div>
     <Button onClick={() => go("Evacuation")}>{t("Plan evacuation route")} <Icon name="arrow"/></Button>
   </aside>;
+}
+
+// ---- check-ins ------------------------------------------------------------------
+
+// Who a check-in reaches, as the server works it out: every caregiver with an email, then every
+// contact whose detail is an email address. Shown so people know before they tap.
+function checkinRecipients(profile: HouseholdProfile): { name: string; role: string }[] {
+  const seen = new Set<string>();
+  const out: { name: string; role: string }[] = [];
+  const add = (email: string, name: string, role: string) => { const key = email.trim().toLowerCase(); if (!isEmail(email.trim()) || seen.has(key)) return; seen.add(key); out.push({ name: name.trim() || email.trim(), role }); };
+  for (const id of [OWNER_ID, ...profile.members.map((m) => m.id)]) { const c = personAccess(profile.access, id).caregiver; add(c.email, c.name, "caregiver"); }
+  for (const c of profile.contacts) add(c.detail, c.name, c.kind.toLowerCase());
+  return out.slice(0, 8);
+}
+
+const CHECKIN_CHOICES: [CheckinStatus, IconName, string][] = [["leaving", "route", "We're leaving now"], ["safe", "check", "We're safe"], ["arrived", "home", "We've arrived"]];
+
+// CHANGE 39: One-tap check-ins during an evacuation. A second tap confirms, so a stray touch
+// doesn't email everyone.
+function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
+  const user = useCurrentUser();
+  const { profile, saveNow } = useHousehold();
+  const { go } = useReadiness();
+  const [confirm, setConfirm] = useState<CheckinStatus | null>(null);
+  const [sending, setSending] = useState(false);
+  const busy = useRef(false);
+  const [result, setResult] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const people = checkinRecipients(profile);
+  const send = async (status: CheckinStatus) => {
+    if (busy.current) return;
+    busy.current = true; setSending(true); setResult(null);
+    try {
+      const saveError = await saveNow();
+      if (saveError) throw new Error(`Your latest changes couldn't be saved, so nothing was sent. ${saveError}`);
+      const r = await sendCheckin(status);
+      setResult({ tone: "ok", text: r.message });
+    } catch (e) {
+      setResult({ tone: "error", text: e instanceof Error ? e.message : "The check-in couldn't be sent. Please call or text instead." });
+    } finally { busy.current = false; setSending(false); setConfirm(null); }
+  };
+  const label = (s: CheckinStatus) => CHECKIN_CHOICES.find((c) => c[0] === s)![2];
+  return <section className="card checkin-card no-print">
+    <div className="card-heading"><div><span className="kicker">CHECK IN</span><h3>Let your people know you're OK</h3>
+      <p>{people.length ? `One tap emails ${people.length === 1 ? "1 person" : `${people.length} people`}: ${people.map((p) => `${p.name} (${p.role})`).join(", ")}.` : "Emails go to your caregivers and to contacts with an email address."}</p></div></div>
+    {!user.signedIn ? <div className="settings-inline"><div><b>Sign in to send check-ins</b><small>Check-ins go to the people in your saved household.</small></div><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div>
+      : !people.length ? <div className="settings-inline"><div><b>No one to email yet</b><small>Add a caregiver's email, or a contact with an email address.</small></div><div className="checkin-setup"><Button variant="secondary" onClick={() => go("Accessibility")}>Add a caregiver</Button><Button variant="ghost" onClick={() => go("My Household")}>Add a contact</Button></div></div>
+      : confirm ? <div className="checkin-confirm" role="group" aria-label="Confirm check-in"><b>Send “{label(confirm)}” to {people.length === 1 ? "1 person" : `${people.length} people`}?</b>
+        <div><Button icon="check" disabled={sending} onClick={() => send(confirm)}>{sending ? "Sending…" : "Send"}</Button><Button variant="ghost" disabled={sending} onClick={() => setConfirm(null)}>Cancel</Button></div></div>
+      : <div className="checkin-choices">{CHECKIN_CHOICES.map(([status, icon, text]) => <button type="button" key={status} className={`checkin-choice ${status}`} onClick={() => { setResult(null); setConfirm(status); }}><Icon name={icon}/><span>{text}</span></button>)}</div>}
+    <div role="status" aria-live="polite">{result && <p className={`settings-note ${result.tone === "error" ? "error" : ""}`}><Icon name={result.tone === "error" ? "close" : "check"} size={14}/> {result.text}</p>}</div>
+    <p className="live-note">ReadyCA check-ins are not emergency alerts. Call 911 in an emergency.</p>
+  </section>;
 }
 
 // ---- evacuation planning -------------------------------------------------------
@@ -498,6 +554,154 @@ function useHomePlace(profile: HouseholdProfile, ignoreExact = false): { place: 
   if (!query) return { place: null, approximate: false, loading: false };
   const current = found?.query === query ? found : null;
   return { place: current?.place ?? null, approximate: true, loading: !current };
+}
+
+// CAL FIRE's named incidents, shared by the Wildfire Risk page and notifications.
+function useIncidents() {
+  const [state, setState] = useState<{ incidents: Incident[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ incidents: [], retrievedAt: null, error: null, loading: true });
+  useEffect(() => {
+    let cancelled = false;
+    getIncidents().then(
+      (r) => { if (!cancelled) setState({ incidents: r.incidents, retrievedAt: r.retrievedAt, error: null, loading: false }); },
+      (e: unknown) => { if (!cancelled) setState({ incidents: [], retrievedAt: null, error: e instanceof Error ? e.message : "CAL FIRE incidents are unavailable.", loading: false }); },
+    );
+    return () => { cancelled = true; };
+  }, []);
+  return state;
+}
+
+// Air quality at home (city center when no exact pin), for the dashboard and Wildfire Risk page.
+type AirAtHome = { state: "loading" | "no-location" | "error" } | { state: "ok"; data: AirQuality; aqi: number; level: ReturnType<typeof aqiLevel>; approximate: boolean };
+function useAirQualityAtHome(): AirAtHome {
+  const { profile } = useHousehold();
+  const home = useHomePlace(profile);
+  const lat = home.place?.lat, lng = home.place?.lng;
+  const [state, setState] = useState<{ key: string; data: AirQuality | null; error: string | null } | null>(null);
+  const key = lat != null && lng != null ? `${lat},${lng}` : "";
+  useEffect(() => {
+    if (lat == null || lng == null) return;
+    let cancelled = false;
+    getAirQuality(lat, lng).then((data) => { if (!cancelled) setState({ key, data, error: null }); }, (e: unknown) => { if (!cancelled) setState({ key, data: null, error: e instanceof Error ? e.message : "Air quality is unavailable." }); });
+    return () => { cancelled = true; };
+  }, [key]);
+  if (!home.place) return { state: home.loading ? "loading" : "no-location" };
+  const current = state?.key === key ? state : null;
+  if (!current) return { state: "loading" };
+  if (current.error || !current.data || current.data.aqi == null) return { state: "error" };
+  return { state: "ok", data: current.data, aqi: current.data.aqi, level: aqiLevel(current.data.aqi), approximate: home.approximate };
+}
+
+/** Who in the household is more sensitive to smoke, for the air quality advice. */
+function smokeSensitive(profile: HouseholdProfile): string[] {
+  const all = [profile.owner, ...profile.members];
+  const out: string[] = [];
+  if (all.some((m) => m.type === "Older adult")) out.push("older adults");
+  if (all.some((m) => m.type === "Child")) out.push("children");
+  if (Object.values(profile.access.people).some((p) => p?.needs?.includes("oxygen"))) out.push("someone who uses oxygen");
+  return out;
+}
+
+const INCIDENTS_PAGE = "https://www.fire.ca.gov/incidents";
+const acresFmt = new Intl.NumberFormat("en-US");
+
+// CAL FIRE's named fires, nearest first, with acres and containment.
+function IncidentsCard() {
+  const { profile } = useHousehold();
+  const home = useHomePlace(profile);
+  const { incidents, retrievedAt, error, loading } = useIncidents();
+  const { t, tn } = useI18n();
+  const [all, setAll] = useState(false);
+  const radius = profile.preferences.fireRadiusMiles;
+  const at: [number, number] | null = home.place ? [home.place.lat, home.place.lng] : null;
+  const list = incidents.map((i) => ({ i, miles: at ? milesBetween(at, [i.lat, i.lng]) : null }))
+    .sort((a, b) => (a.miles ?? 0) - (b.miles ?? 0) || Date.parse(b.i.updated ?? "") - Date.parse(a.i.updated ?? ""));
+  const inside = list.filter((x) => x.miles != null && x.miles <= radius).length;
+  const shown = all ? list : list.slice(0, 5);
+  return <section className="card incidents-card">
+    <div className="card-heading"><div><span className="kicker">{t("CAL FIRE INCIDENTS")}</span><h2>{t("Named fires in California")}</h2></div>{retrievedAt && <span className="updated">{t("Updated {when}", { when: timeAgo(retrievedAt, t) })}</span>}</div>
+    {loading ? <p className="live-note"><Icon name="clock" size={14}/> {t("Loading CAL FIRE incidents…")}</p>
+      : error ? <p className="live-note"><Icon name="close" size={14}/> {t("CAL FIRE's incident list couldn't be loaded.")} <a href={INCIDENTS_PAGE} target="_blank" rel="noreferrer">{t("Open it on fire.ca.gov")}</a></p>
+      : !list.length ? <p className="incidents-empty"><Icon name="check" size={16}/> <span><b>{t("No active CAL FIRE incidents right now.")}</b> {t("Smaller fires may still appear as satellite detections on the map.")}</span></p>
+      : <>
+        <p className="incidents-summary">{tn(list.length, "{n} active incident", "{n} active incidents")}{at ? ` · ${tn(inside, "{n} within {radius} mi of home", "{n} within {radius} mi of home", { radius })}` : ""}</p>
+        <ul className="incident-list">{shown.map(({ i, miles }) => <li key={i.id} className={miles != null && miles <= radius ? "in" : ""}>
+          <div className="incident-main">
+            <a href={i.url} target="_blank" rel="noreferrer"><b>{i.name}</b><Icon name="external" size={13}/></a>
+            <small>{[i.county && t("{county} County", { county: i.county }), i.location].filter(Boolean).join(" · ")}</small>
+            {i.updated && <small>{t("Updated {when}", { when: timeAgo(i.updated, t) })}</small>}
+          </div>
+          <div className="incident-stats">
+            <span>{i.acres != null ? t("{n} acres", { n: acresFmt.format(i.acres) }) : t("Acres not reported")}</span>
+            {i.contained != null
+              ? <span className="contain"><span className="contain-bar" aria-hidden="true"><i style={{ width: `${i.contained}%` }}/></span>{t("{n}% contained", { n: i.contained })}</span>
+              : <span className="contain">{t("Containment not reported")}</span>}
+          </div>
+          {miles != null && at && <span className={`nf-dist ${miles <= radius ? "in" : ""}`}>{Math.round(miles)} mi {t(directionTo(at, [i.lat, i.lng]))}</span>}
+        </li>)}</ul>
+        {list.length > 5 && <button type="button" className="text-button" onClick={() => setAll(!all)} aria-expanded={all}>{all ? t("Show fewer") : t("Show all {n}", { n: list.length })}</button>}
+      </>}
+    <p className="live-note">{t("Source: CAL FIRE, which lists fires it and partner agencies are responding to.")} <a href={INCIDENTS_PAGE} target="_blank" rel="noreferrer">fire.ca.gov/incidents</a></p>
+  </section>;
+}
+
+/** "Now", "3 PM", … for a local "2026-12-24T15:00" timestamp. */
+const hourLabel = (time: string, first: boolean) => { if (first) return "Now"; const h = Number(time.slice(11, 13)); return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`; };
+
+// Air quality near home, with a 24-hour outlook in 3-hour blocks.
+function AirQualityCard() {
+  const { profile } = useHousehold();
+  const { go } = useReadiness();
+  const aq = useAirQualityAtHome();
+  const { t } = useI18n();
+  const sensitive = smokeSensitive(profile);
+  let body: ReactNode;
+  if (aq.state !== "ok") body = aq.state === "no-location" ? <><p className="live-note">{t("Set your location to see air quality near home.")}</p><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button></>
+    : aq.state === "loading" ? <p className="live-note"><Icon name="clock" size={14}/> {t("Loading air quality…")}</p>
+    : <p className="live-note"><Icon name="close" size={14}/> {t("Air quality couldn't be loaded.")} <a href="https://fire.airnow.gov/" target="_blank" rel="noreferrer">{t("Check AirNow")}</a></p>;
+  else {
+    const blocks: Bar[] = [];
+    for (let i = 0; i < aq.data.hourly.length; i += 3) {
+      const slice = aq.data.hourly.slice(i, i + 3).filter((h) => h.aqi != null);
+      if (!slice.length) continue;
+      const peak = Math.max(...slice.map((h) => h.aqi!));
+      const label = t(hourLabel(aq.data.hourly[i].time, i === 0));
+      blocks.push({ label, value: peak, tooltip: t("{when}: AQI up to {n} ({level})", { when: label, n: peak, level: t(aqiLevel(peak).label) }) });
+    }
+    const worst = blocks.reduce((m, b) => Math.max(m, b.value), 0);
+    body = <>
+      <div className="aqi-now">
+        <span className="aqi-swatch" style={{ background: aq.level.color }} aria-hidden="true"/>
+        <div><b className="aqi-value">{aq.aqi}</b><span className="aqi-unit">{t("US AQI")}</span></div>
+        <div><b>{t(aq.level.label)}</b><small>{aq.data.pm25 != null ? t("Fine particles (PM2.5): {n} µg/m³", { n: aq.data.pm25 }) : ""}</small></div>
+      </div>
+      <p className="aqi-advice">{t(aq.level.advice)}</p>
+      {sensitive.length > 0 && aq.aqi > 50 && <p className="aqi-sensitive"><Icon name="access" size={15}/> <span>{t("Your household includes {who}, who are more sensitive to smoke.", { who: sensitive.map((s) => t(s)).join(", ") })} {t(aq.level.sensitiveAdvice)}</span></p>}
+      {blocks.length > 1 && <BarChart title={t("Next 24 hours")} caption={t("Highest AQI in each 3-hour block · worst {n} ({level})", { n: worst, level: t(aqiLevel(worst).label) })} bars={blocks} labelHeading={t("Starting")} unit={t("US AQI")}/>}
+    </>;
+  }
+  return <section className="card aqi-card">
+    <div className="card-heading"><div><span className="kicker">{t("AIR QUALITY")}</span><h2>{t("Smoke and air near home")}</h2></div>{aq.state === "ok" && <span className="updated">{t("Updated {when}", { when: timeAgo(aq.data.retrievedAt, t) })}</span>}</div>
+    {body}
+    <p className="live-note">{t("Modeled estimate for your area (Copernicus CAMS, via Open-Meteo), not a monitor reading.")} <a href="https://fire.airnow.gov/" target="_blank" rel="noreferrer">{t("AirNow Fire and Smoke Map")}</a></p>
+  </section>;
+}
+
+// Keeps profile.alertPoint in step with the home location while any caregiver wants fire
+// alerts, and clears it when none do. The server's scheduled check measures from this point.
+function AlertPointSync() {
+  const { profile, update } = useHousehold();
+  const user = useCurrentUser();
+  const home = useHomePlace(profile);
+  const wanted = Object.values(profile.access.people).some((p) => p?.caregiver?.fireAlerts);
+  const lat = home.place ? +home.place.lat.toFixed(4) : null, lng = home.place ? +home.place.lng.toFixed(4) : null;
+  const cur = profile.alertPoint;
+  useEffect(() => {
+    if (!wanted) { if (cur) update((p) => ({ ...p, alertPoint: null })); return; }
+    if (!user.signedIn || lat == null || lng == null) return;
+    if (cur && cur.lat === lat && cur.lng === lng && cur.approximate === home.approximate) return;
+    update((p) => ({ ...p, alertPoint: { lat, lng, approximate: home.approximate } }));
+  }, [wanted, user.signedIn, lat, lng, home.approximate, cur?.lat, cur?.lng, cur?.approximate]);
+  return null;
 }
 
 // Live NASA FIRMS detections for California, shared between the dashboard, planner, and report.
@@ -735,6 +939,8 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
   return <div className="evac-page"><PageTitle kicker="HOUSEHOLD PLAN" title="Your Evacuation Plan" copy="Save a few destinations in different directions, each with a primary and backup route. Routes are checked against live fire detections."/>
 
     {saveState === "local" && <div className="save-status local no-print"><Icon name="help" size={15}/><span>You're exploring a sample household. Plans you save here last until you leave this page.</span><Button variant="secondary" onClick={onSignIn}>Sign in to keep your plans</Button></div>}
+
+    <CheckInCard onSignIn={onSignIn}/>
 
     <section className="card evac-setup no-print">
       <PlaceSearch label="Home (start)" hint="Street address, city, or ZIP" place={home} onChange={(p) => setPlace("home", p)} picking={pickMode === "home"} onPickOnMap={() => setPickMode(pickMode === "home" ? null : "home")}>
@@ -2034,9 +2240,15 @@ function useNotices(): Notice[] {
   const { readiness } = useReadiness();
   const fire = useLocalFireStatus();
   const season = useSeasonCountdown();
+  const { incidents } = useIncidents();
   const { t, tn } = useI18n();
   const prefs = profile.preferences;
   const out: Notice[] = [];
+  const home = "at" in fire ? fire.at : null;
+  if (prefs.fireAlerts && home) {
+    const close = incidents.map((i) => ({ i, miles: milesBetween(home, [i.lat, i.lng]) })).filter((x) => x.miles <= fire.radius).sort((a, b) => a.miles - b.miles)[0];
+    if (close) out.push({ id: `incident-${close.i.id}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: t("{name}: {miles} mi {dir} of home", { name: close.i.name, miles: Math.round(close.miles), dir: t(directionTo(home, [close.i.lat, close.i.lng])) }), copy: [close.i.acres != null ? t("{n} acres", { n: acresFmt.format(close.i.acres) }) : "", close.i.contained != null ? t("{n}% contained", { n: close.i.contained }) : "", t("Check official evacuation orders.")].filter(Boolean).join(" · ") });
+  }
   if (prefs.fireAlerts && (fire.state === "near" || fire.state === "watch")) {
     const near = fire.nearest!.f.nearest ? t(" near {place}", { place: fire.nearest!.f.nearest.name }) : "";
     out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: t(fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area"), copy: tn(fire.nearby!, "{n} satellite fire detection within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", "{n} satellite fire detections within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", { radius: fire.radius, miles: Math.round(fire.nearest!.miles), dir: t(fire.direction), near }) });
@@ -2124,6 +2336,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
   const { t, tn, time, rich } = useI18n();
   const fire = useLocalFireStatus();
   const season = useSeasonCountdown();
+  const air = useAirQualityAtHome();
   const plans = savedEvacPlans(profile.evacuation);
   const a = analyzeHousehold(profile);
   const now = new Date();
@@ -2148,6 +2361,11 @@ function Dashboard({ openScore }: { openScore: () => void }) {
   const planTile = plans.length
     ? { tone: "ok", title: tn(plans.length, "{n} evacuation plan saved", "{n} evacuation plans saved"), copy: t(plans[0].backup ? "{miles} mi to {place}, with a backup route." : "{miles} mi to {place}.", { miles: plans[0].primary!.miles, place: plans[0].destination!.label.split(",")[0] }) }
     : { tone: "alert", title: t("No evacuation plan saved"), copy: t("Plan two ways out before you need them.") };
+  const airTile = air.state === "ok"
+    ? { tone: air.aqi > 100 ? "alert" : "ok", title: t("AQI {n} · {level}", { n: air.aqi, level: t(air.level.label) }), copy: t(air.level.advice) }
+    : air.state === "no-location" ? { tone: "muted", title: t("Set your location"), copy: t("See smoke and air quality near home.") }
+    : air.state === "error" ? { tone: "muted", title: t("Air quality unavailable"), copy: t("Check AirNow for official readings.") }
+    : { tone: "muted", title: t("Checking air quality…"), copy: t("Loading the estimate for your area.") };
 
   return <div className="dashboard dash-v2">
     <section className="welcome">
@@ -2158,7 +2376,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
     </section>
 
     <div className="status-tiles">
-      {([["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"]] as [IconName, string, { tone: string; title: string; copy: string }, string][]).map(([icon, kicker, tile, page]) =>
+      {([["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"], ["wind", "AIR QUALITY", airTile, "Wildfire Risk"]] as [IconName, string, { tone: string; title: string; copy: string }, string][]).map(([icon, kicker, tile, page]) =>
         <button type="button" key={kicker} className={`card status-tile tone-${tile.tone}`} onClick={() => go(page)}>
           <span className="status-tile-icon"><Icon name={icon}/></span>
           <div><small>{t(kicker)}</small><b>{tile.title}</b><span>{tile.copy}</span></div><Icon name="chevron" size={14}/>
@@ -2692,10 +2910,13 @@ function CaregiverTab({ plan, people, a, setAccess }: AccessCtx) {
 
 // CHANGE 17: Ask the caregiver-alert Edge Function to email a caregiver. Only the person's id is
 // sent; the server looks up the address in the saved profile. Throws with the server's message.
-type CaregiverSendResult = { status: "sent" | "already_sent" | "in_progress"; sentAt: string | null; message: string };
-async function emailCaregiver(personId: string): Promise<CaregiverSendResult> {
+type CaregiverSendResult = { status: "sent" | "already_sent" | "in_progress"; sentAt: string | null; message: string; recipients?: number };
+const emailCaregiver = (personId: string) => callCaregiverAlert({ personId });
+type CheckinStatus = "leaving" | "safe" | "arrived";
+const sendCheckin = (status: CheckinStatus) => callCaregiverAlert({ action: "checkin", status });
+async function callCaregiverAlert(body: Record<string, string>): Promise<CaregiverSendResult> {
   if (!supabase) throw new Error("Email isn't available because this site isn't connected to an account service.");
-  const { data, error } = await supabase.functions.invoke("caregiver-alert", { body: { personId }, timeout: 30_000 });
+  const { data, error } = await supabase.functions.invoke("caregiver-alert", { body, timeout: 30_000 });
   if (!error) {
     if (!data || typeof data.message !== "string") throw new Error("The email service returned an unexpected response.");
     return data as CaregiverSendResult;
@@ -2713,7 +2934,7 @@ async function emailCaregiver(personId: string): Promise<CaregiverSendResult> {
 // and the button that emails them.
 function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { personId: string; personLabel: string; caregiver: Caregiver; setAccess: AccessCtx["setAccess"] }) {
   const user = useCurrentUser();
-  const { saveNow } = useHousehold();
+  const { profile, saveNow } = useHousehold();
   const [sending, setSending] = useState(false);
   const busy = useRef(false); // blocks a second click before the disabled button is drawn
   const [result, setResult] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
@@ -2750,8 +2971,13 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
       <label>Relationship<input value={caregiver.relationship} maxLength={60} autoComplete="off" placeholder="e.g. Daughter, neighbor" onChange={(e) => edit({ relationship: e.target.value })}/></label>
       <label className="hh-wide">Caregiver email<input type="email" value={caregiver.email} maxLength={254} autoComplete="off" placeholder="name@example.com" aria-invalid={email !== "" && !valid} onChange={(e) => edit({ email: e.target.value })}/></label>
     </div>
-    <div className="settings-inline"><div><b>{status}</b><small>{!user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll be told they're the caregiver, and can reply to your account email."}</small></div>
+    <div className="settings-inline"><div><b>{status}</b><small>{!user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll get a short email saying you chose them."}</small></div>
       <Button icon="bell" disabled={sending || !valid || !user.signedIn} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
+    {/* CHANGE 38: Opt-in fire alerts for this caregiver, sent by the server's scheduled check. */}
+    <div className="access-toggles caregiver-fire">
+      <Toggle id={`cg-fire-${personId}`} label="Email them if fire is detected near home" detail={`ReadyCA checks NASA satellite data every 30 minutes. If fire is detected within ${profile.preferences.fireRadiusMiles} mi of home, it emails them, at most once a day, and again if it comes within 15 mi.`} checked={caregiver.fireAlerts} onChange={(v) => edit({ fireAlerts: v })}/>
+      {caregiver.fireAlerts && <p className="settings-note">{!user.signedIn ? <><Icon name="help" size={14}/> Sign in to turn this on: alerts are sent from your saved household.</> : !valid ? <><Icon name="help" size={14}/> Add a valid email address above so alerts can reach them.</> : !profile.location.county && !profile.evacuation.home ? <><Icon name="pin" size={14}/> Set your location so ReadyCA knows where home is.</> : <><Icon name="check" size={14}/> On. They'll also get a link to official evacuation orders.</>}</p>}
+    </div>
     <div role="status" aria-live="polite">{result && <p className={`settings-note ${result.tone === "error" ? "error" : ""}`}><Icon name={result.tone === "error" ? "close" : "check"} size={14}/> {result.text}</p>}</div>
   </section>;
 }

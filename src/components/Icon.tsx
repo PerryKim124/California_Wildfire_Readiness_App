@@ -5,7 +5,7 @@ export type IconName =
   | "chart" | "book" | "file" | "settings" | "bell" | "help" | "pin"
   | "chevron" | "arrow" | "shield" | "clock" | "menu" | "close"
   | "users" | "car" | "pet" | "phone" | "box" | "external" | "download" | "globe"
-  | "access" | "plug" | "pill" | "search" | "sun" | "moon" | "play";
+  | "access" | "plug" | "pill" | "search" | "sun" | "moon" | "play" | "wind";
 
 const iconPaths: Record<IconName, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
@@ -43,6 +43,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   moon: <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/>,
   play: <path d="M7 4.5v15l12-7.5-12-7.5Z"/>,
   globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></>,
+  wind: <><path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7"/></>,
 };
 
 export default function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
