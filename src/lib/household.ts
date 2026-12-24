@@ -1,5 +1,7 @@
 import { createContext, useContext } from "react";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { TimeoutError, withTimeout } from "./network";
 import type { RouteStep } from "./geo";
 import { demoAccessPlan, emptyAccessPlan, normalizeAccess, type AccessPlan } from "./accessibility";
 
@@ -37,14 +39,18 @@ export type EvacPlan = {
 /** Preparedness Plan record: when each task was done (ISO date) and the daily score history. */
 export type PlanRecord = { done: Record<string, string>; history: { date: string; score: number }[] };
 /** Notification preferences (Settings → Emergency notifications). */
-export type Preferences = { fireAlerts: boolean; fireRadiusMiles: number; planReminders: boolean; seasonReminders: boolean };
-export const DEFAULT_PREFERENCES: Preferences = { fireAlerts: true, fireRadiusMiles: 50, planReminders: true, seasonReminders: true };
+export type Preferences = { fireAlerts: boolean; zoneAlerts: boolean; fireRadiusMiles: number; planReminders: boolean; seasonReminders: boolean };
+export const DEFAULT_PREFERENCES: Preferences = { fireAlerts: true, zoneAlerts: true, fireRadiusMiles: 50, planReminders: true, seasonReminders: true };
 /** The evacuation planner: one starting point and up to MAX_EVAC_PLANS destinations. */
 /** Where caregiver fire alerts measure from. The browser keeps it in step with the home location
  *  (the exact pin, or the city center), because the server can't look addresses up itself. */
 export type AlertPoint = { lat: number; lng: number; approximate: boolean };
 
-export type EvacuationMap = { home: MapPlace | null; plans: EvacPlan[]; activePlanId: string | null };
+/** An evacuation zone the person typed in. `place` is the home it was entered for (see
+ *  zonePlaceKey in lib/evacZone.ts), so it stops being used once the home moves. */
+export type SavedZone = { id: string; place: string };
+
+export type EvacuationMap = { home: MapPlace | null; plans: EvacPlan[]; activePlanId: string | null; zone: SavedZone | null };
 
 export type HouseholdProfile = {
   version: 1;
@@ -127,7 +133,7 @@ export function emptyProfile(): HouseholdProfile {
     members: [], roles: {}, pets: [], vehicles: [], contacts: [], meetingPoint: "",
     resources: Object.fromEntries(ALL_RESOURCES.map((r) => [r.name, missing()])),
     evacuationPlanSaved: false,
-    evacuation: { home: null, plans: [], activePlanId: null },
+    evacuation: { home: null, plans: [], activePlanId: null, zone: null },
     plan: { done: {}, history: [] },
     preferences: { ...DEFAULT_PREFERENCES },
     access: emptyAccessPlan(),
@@ -172,6 +178,7 @@ export function demoProfile(): HouseholdProfile {
         { ...newEvacPlan("North: Escondido"), id: "demo-north", destination: { label: "Escondido City Hall, Escondido, San Diego County", lat: 33.1217, lng: -117.0814 } },
       ],
       activePlanId: "demo-west",
+      zone: null,
     },
     // No invented history: the sample's score history starts the day someone opens it, and
     // grows only from what they change, like a real account.
@@ -243,7 +250,9 @@ function normalizeEvacuation(raw: unknown, legacySaved: boolean): EvacuationMap 
   // CHANGE 9: Keep unknown fields, except the old single-destination ones: those were just
   // turned into Plan A, and keeping them would bring that plan back after someone deletes it.
   const { destination: _destination, primary: _primary, backup: _backup, ...rest } = r;
-  return { ...rest, home, plans, activePlanId };
+  const z = r.zone && typeof r.zone === "object" ? (r.zone as Record<string, unknown>) : null;
+  const zone = z && typeof z.id === "string" && z.id && typeof z.place === "string" ? { id: z.id, place: z.place } : null;
+  return { ...rest, home, plans, activePlanId, zone };
 }
 
 // CHANGE 10: Lists keep only real entries, and each entry gets a default for any field that is
@@ -381,28 +390,55 @@ export function analyzeHousehold(p: HouseholdProfile): HouseholdAnalysis {
 
 // ---- persistence ------------------------------------------------------------
 
-export async function loadHousehold(userId: string): Promise<{ profile: HouseholdProfile | null; error: string | null }> {
-  if (!supabase) return { profile: null, error: null };
-  const { data, error } = await supabase.from("household_profiles").select("profile").eq("user_id", userId).maybeSingle();
-  if (error) {
-    console.error("Could not load household:", error.message);
-    return { profile: null, error: error.message };
+/** Saving failed because the server couldn't be reached; the changes are still waiting to be saved. */
+export const OFFLINE_SAVE_ERROR = "You're offline. Your latest changes aren't saved yet.";
+const LOAD_TIMEOUT_MS = 10_000, SAVE_TIMEOUT_MS = 15_000;
+
+// `offline` is true only when the server couldn't be reached (no connection, or no answer in
+// time). A permission error or a missing row is a real answer, not being offline.
+export async function loadHousehold(userId: string): Promise<{ profile: HouseholdProfile | null; error: string | null; offline: boolean }> {
+  if (!supabase) return { profile: null, error: null, offline: false };
+  const db = supabase;
+  try {
+    // The time limit covers the session check supabase-js makes before the request, which keeps
+    // retrying a token refresh for about 25 seconds when the connection is down.
+    const { data, error, status } = await withTimeout(db.from("household_profiles").select("profile").eq("user_id", userId).abortSignal(AbortSignal.timeout(LOAD_TIMEOUT_MS)).maybeSingle(), LOAD_TIMEOUT_MS + 1000, "Loading your household");
+    if (error) {
+      console.error("Could not load household:", error.message);
+      return { profile: null, error: error.message, offline: status === 0 };
+    }
+    return { profile: data ? normalizeProfile(data.profile) : null, error: null, offline: false };
+  } catch (e) {
+    return { profile: null, error: e instanceof Error ? e.message : "Couldn't reach the server.", offline: true };
   }
-  return { profile: data ? normalizeProfile(data.profile) : null, error: null };
 }
 
 export async function saveHousehold(userId: string, profile: HouseholdProfile): Promise<string | null> {
   if (!supabase) return null;
-  // CHANGE 11: Normalize on write as well as on read, so each profile is upgraded the next
-  // time its owner edits it.
-  const { error } = await supabase.from("household_profiles").upsert({ user_id: userId, profile: normalizeProfile(profile), updated_at: new Date().toISOString() });
-  if (error) console.error("Could not save household:", error.message);
-  return error?.message ?? null;
+  const db = supabase;
+  try {
+    // Check the session first: if its token can't be refreshed (offline), supabase-js would send
+    // the request without it, and the database would refuse it as if the person had no access.
+    const { data: auth, error: authError } = await withTimeout(db.auth.getSession(), SAVE_TIMEOUT_MS, "Checking your sign-in");
+    if (!auth.session) return authError && isAuthRetryableFetchError(authError) ? OFFLINE_SAVE_ERROR : "You're signed out. Sign in again to save your changes.";
+    if (auth.session.user.id !== userId) return "A different account is signed in, so these changes weren't saved.";
+    // CHANGE 11: Normalize on write as well as on read, so each profile is upgraded the next
+    // time its owner edits it.
+    const { error, status } = await withTimeout(db.from("household_profiles").upsert({ user_id: userId, profile: normalizeProfile(profile), updated_at: new Date().toISOString() }).abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS)), SAVE_TIMEOUT_MS + 1000, "Saving");
+    if (error) console.error("Could not save household:", error.message);
+    if (error && status === 0) return OFFLINE_SAVE_ERROR;
+    return error?.message ?? null;
+  } catch (e) {
+    if (e instanceof TimeoutError) return OFFLINE_SAVE_ERROR;
+    throw e;
+  }
 }
 
 // ---- context ----------------------------------------------------------------
 
-export type SaveState = "idle" | "saving" | "saved" | "error" | "local";
+// "offline": edits are waiting to be saved until the connection is back. "readonly": the app is
+// showing the copy saved on this device, which can't be changed.
+export type SaveState = "idle" | "saving" | "saved" | "error" | "local" | "offline" | "readonly";
 export type HouseholdContextValue = {
   profile: HouseholdProfile;
   update: (change: (p: HouseholdProfile) => HouseholdProfile) => void;

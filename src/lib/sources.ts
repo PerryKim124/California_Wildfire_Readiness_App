@@ -29,5 +29,7 @@ export const SOURCES: Source[] = [
   { org: "Ready.gov", publisher: "Ready.gov (FEMA)", title: "Wildfires", topic: "Wildfire basics", use: "What to do before, during, and after a wildfire.", url: "https://www.ready.gov/wildfires" },
   { org: "CDPH", publisher: "California Department of Public Health", title: "Wildfire smoke and health", topic: "Health", use: "Protecting your household from smoke, including N95 masks.", url: "https://www.cdph.ca.gov/" },
   { org: "Data", publisher: "NASA FIRMS", title: "Active fire detections", topic: "Live data", use: "Satellite fire detections from the last 24 hours, for nearby-fire alerts and maps.", url: "https://firms.modaps.eosdis.nasa.gov/" },
+  { org: "Data", publisher: "Open-Meteo", title: "Wind and air quality estimates", topic: "Live data", use: "Model estimates of wind, humidity, and air quality near your home and nearby fires. Not weather station readings.", url: "https://open-meteo.com/" },
+  { org: "Data", publisher: "California Governor's Office of Emergency Services", title: "California Active Evacuation Zones", topic: "Evacuation zones", use: "Checking whether your zone is listed with a warning or order. Counties and Genasys Protect are the official word.", url: "https://experience.arcgis.com/experience/26648d73314e432aa5e0255e0a9890e6/" },
   { org: "Data", publisher: "OpenStreetMap contributors", title: "Maps, address search, and routing", topic: "Live data", use: "Finding places and planning evacuation routes. Routes don't know about closures.", url: "https://www.openstreetmap.org/" },
 ];

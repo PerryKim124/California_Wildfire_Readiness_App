@@ -1,0 +1,6 @@
+# App screens are kept out of search results by the X-Robots-Tag headers in _headers.
+# They must stay crawlable here, or search engines would never see those headers.
+User-agent: *
+Allow: /
+
+Sitemap: https://readyca.netlify.app/sitemap.xml

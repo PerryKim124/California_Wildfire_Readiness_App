@@ -1,11 +1,11 @@
 {
   "title": "ReadyCA: California wildfire readiness",
-  "description": "Empowering California residents with personalized wildfire preparedness tools, this app helps users assess risks, improve readiness, and create effective emergency plans.",
+  "description": "Free wildfire preparedness for California households: live fires, wind and air quality near home, evacuation routes and zones, go-bag checklists, and a plan you can print.",
   "icons": {
     "icon": "/favicon.ico"
   },
   "robots": {
-    "index": false
+    "index": true
   },
   "accessibility": {
     "addBypassLinks": false,

@@ -260,8 +260,8 @@ button.radar-l b{margin-inline-start:4px;color:var(--green);font-weight:800}
 .rr-list button{grid-template-columns:20px 9.5em minmax(36px,1fr) 44px}
 
 /* Wildfire Risk: CAL FIRE incidents and air quality, side by side when there's room. */
-.risk-extra{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:20px 0}
-@media (max-width:1279px){.risk-extra{grid-template-columns:1fr}}
+.risk-extra{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:20px 0;align-items:start}
+@media (max-width:1279px){.risk-extra{grid-template-columns:minmax(0,1fr)}}
 .incidents-card,.aqi-card{display:flex;flex-direction:column;gap:14px;padding:22px}
 .incidents-card .card-heading,.aqi-card .card-heading{flex-wrap:wrap}
 .incidents-card h2,.aqi-card h2{font-size:19px;margin:4px 0 0}
@@ -305,3 +305,51 @@ button.radar-l b{margin-inline-start:4px;color:var(--green);font-weight:800}
 .checkin-confirm{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px;border-radius:14px;background:var(--green-2);color:var(--green-ink)}
 .checkin-confirm>div,.checkin-setup{display:flex;gap:8px;flex-wrap:wrap}
 .caregiver-fire{margin-top:6px}
+
+/* Wildfire Risk: wind near home. Orange is only for "toward" and "too close"; every other
+   result stays neutral, never green, because no wind direction means a home is safe. */
+.wind-card,.zone-card{display:flex;flex-direction:column;gap:14px;padding:22px}
+.wind-card .card-heading,.zone-card .card-heading{flex-wrap:wrap}
+.wind-card h2,.zone-card h2{font-size:19px;margin:4px 0 0}
+.wind-line{flex-wrap:nowrap;align-items:flex-start;color:var(--ink-2);line-height:1.45}.wind-line svg{flex:none;margin-top:3px}
+.wind-head{display:flex;gap:12px;align-items:flex-start;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--surface-3)}
+.wind-head svg{flex:none;margin-top:1px}.wind-head b{display:block;font-size:16px;line-height:1.35}
+.wind-head small{display:block;margin-top:4px;font-size:13.5px;line-height:1.45;color:var(--ink-2)}
+.wind-head.urgent{background:var(--orange-2);border:2px solid var(--orange);color:var(--orange-ink)}.wind-head.urgent small{color:var(--orange-ink)}
+.wind-now{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.wind-compass{margin:0;flex:0 1 190px;display:flex;flex-direction:column;align-items:center;gap:6px}
+.wind-compass svg{width:160px;height:160px;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wind-compass text{fill:var(--ink-2);font-size:13px;font-weight:800}
+.wind-compass figcaption{font-size:12.5px;line-height:1.4;color:var(--muted);text-align:center}
+.wc-ring{stroke:var(--line-strong);stroke-width:1.5}
+.wc-arrow{stroke:var(--blue);stroke-width:5}
+.wc-home{fill:var(--surface);stroke:var(--ink);stroke-width:2}.wc-house{stroke:var(--ink);stroke-width:1.8}
+.wc-flame circle{fill:var(--surface);stroke:var(--orange);stroke-width:2}.wc-flame path{fill:var(--orange)}
+.wind-now dl{flex:1 1 200px;margin:0;display:grid}
+.wind-now dl>div{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line-soft);font-size:14px}.wind-now dl>div:first-child{border-top:0}
+.wind-now dt{color:var(--muted)}.wind-now dd{margin:0;font-weight:700;text-align:end}
+.wind-caution{display:flex;gap:8px;align-items:flex-start;margin:0;font-size:14px;font-weight:650;line-height:1.45}.wind-caution svg{flex:none;margin-top:2px}
+
+/* The household's evacuation zone: a card, and a banner on every page during a warning or order. */
+.evac-page .zone-card{margin-bottom:20px}
+.zone-copy{display:flex;gap:8px;align-items:flex-start;margin:0;font-size:14.5px;line-height:1.5}.zone-copy svg{flex:none;margin-top:3px}
+.zone-alert{display:flex;gap:12px;align-items:flex-start;padding:14px;border-radius:12px;border:2px solid var(--line-strong);background:var(--surface-3)}
+.zone-alert>svg{flex:none;margin-top:2px}.zone-alert b{font-size:16.5px;line-height:1.35}.zone-alert p{margin:4px 0 0;font-size:14.5px;line-height:1.45}
+.zone-alert small{display:block;margin-top:6px;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.zone-alert.order{background:var(--orange-2);border-color:var(--orange);color:var(--orange-ink)}
+.zone-alert.warning{background:var(--amber-2);border-color:var(--amber);color:var(--amber-ink)}
+.zone-alert.shelter{background:var(--violet-2);border-color:var(--violet);color:var(--ink)}
+.zone-banner{margin-bottom:20px;flex-wrap:wrap}.zone-banner>div:nth-child(2){flex:1 1 280px}
+.zone-actions{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+.zone-form{display:grid;gap:6px;max-width:460px}.zone-form label,.close-account label{font-size:13.5px;font-weight:700}
+.close-account{display:grid;gap:10px;padding:16px;border:2px solid var(--orange);border-radius:12px}
+.close-account p{margin:0;font-size:14px;line-height:1.5}
+.close-account input{max-width:420px;min-height:42px;padding:0 12px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface);color:var(--ink);font:inherit}
+
+/* Guest-only sample of fire and wind data combined: dashed and blue so it can't pass for a live alert. */
+.wind-sample{display:grid;gap:12px;padding:16px;border:2px dashed var(--blue);border-radius:12px;background:var(--blue-2);color:var(--ink)}
+.wind-sample-tag{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}.wind-sample-tag .badge{background:var(--blue-solid);color:#fff;font-size:12px}
+.wind-sample p{margin:0;font-size:14px;line-height:1.45}.wind-sample ul{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:14px;line-height:1.45}
+.wind-sample li{display:flex;gap:8px;align-items:flex-start}.wind-sample li svg{flex:none;margin-top:2px}
+.wind-sample-out{display:flex;flex-wrap:wrap;gap:16px;align-items:center}.wind-sample-out>p{flex:1 1 170px}.wind-sample-out small{display:block;font-size:13px;color:var(--ink-2)}.wind-sample-out p b{font-size:16px;line-height:1.35}
+.wind-sample .wind-compass figcaption{color:var(--ink-2)}

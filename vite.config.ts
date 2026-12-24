@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Connect, type HtmlTagDescriptor, type Plugi
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { VitePWA } from 'vite-plugin-pwa'
 
 import siteConfiguration from './.figma/make/site.json'
 import { FirmsError, fetchCaliforniaFires } from './supabase/functions/_shared/firms.ts'
@@ -36,6 +37,7 @@ react(),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
+      readyPwa(),
     ],
     resolve: {
       alias: {
@@ -60,6 +62,53 @@ react(),
     },
   }
 })
+
+/**
+ * Installable app and offline app shell. The service worker precaches only ReadyCA's own files
+ * (the page, scripts, styles, fonts, and icons) so every app page opens with no connection. It
+ * caches no data: Supabase, fire detections, CAL FIRE incidents, air quality, weather, address
+ * search, routing, and map tiles always come from the network, so old fire data can never look
+ * live, and OpenStreetMap's tiles are never stored in bulk. Off in the dev server. Paths are
+ * relative to `base`, so it works under FIGMA_PUBLIC_URL too.
+ */
+function readyPwa() {
+  return VitePWA({
+    // Wait for the person to choose "Reload" (see src/components/UpdatePrompt.tsx): an automatic
+    // reload could throw away edits that haven't been saved yet.
+    registerType: 'prompt',
+    injectRegister: false,
+    manifest: {
+      name: 'ReadyCA',
+      short_name: 'ReadyCA',
+      description: 'California wildfire readiness: your household plan, evacuation routes, and live fire information.',
+      display: 'standalone',
+      theme_color: '#0b0f0e',
+      background_color: '#0b0f0e',
+      lang: 'en',
+      icons: [
+        { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: 'icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    },
+    workbox: {
+      globPatterns: ['**/*.{js,css,html,woff2,png,ico,svg}'],
+      // Large datasets the saved plan doesn't need: county fire history (Wildfire Risk), the
+      // CAL FIRE guidance the AI Readiness Advisor searches, and the product catalog. They load
+      // from the network when online.
+      globIgnores: ['**/California_Fire_Incidents-*.js', '**/cleaned_output-*.js', '**/preparedness_products-*.js'],
+      // The main script is about 1.5 MB. Anything bigger than this would be left out silently,
+      // so the build fails instead if the app grows past it.
+      maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+      navigateFallback: 'index.html',
+      navigateFallbackDenylist: [/\/api\//],
+      // No runtimeCaching: nothing fetched at run time is ever cached.
+      runtimeCaching: [],
+      cleanupOutdatedCaches: true,
+    },
+    devOptions: { enabled: false },
+  })
+}
 
 /**
  * Serves NASA FIRMS fire detections for California at /api/firms/california

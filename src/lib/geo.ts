@@ -101,13 +101,18 @@ export function milesBetween(a: LatLng, b: LatLng) {
   return 2 * EARTH_RADIUS_MI * Math.asin(Math.sqrt(h));
 }
 
-/** Compass direction from `from` to `to`, e.g. "NE". */
-export function directionTo(from: LatLng, to: LatLng) {
+/** Compass bearing from `from` to `to` in degrees: 0 is north, 90 is east. */
+export function bearingDegrees(from: LatLng, to: LatLng) {
   const y = Math.sin(rad(to[1] - from[1])) * Math.cos(rad(to[0]));
   const x = Math.cos(rad(from[0])) * Math.sin(rad(to[0])) - Math.sin(rad(from[0])) * Math.cos(rad(to[0])) * Math.cos(rad(to[1] - from[1]));
-  const bearing = (Math.atan2(y, x) * 180) / Math.PI;
-  return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(((bearing + 360) % 360) / 45) % 8];
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
+
+/** The nearest of 8 compass points to a bearing, e.g. "NE" for 40. */
+export const compassPoint = (degrees: number) => ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(degrees / 45) % 8];
+
+/** Compass direction from `from` to `to`, e.g. "NE". */
+export const directionTo = (from: LatLng, to: LatLng) => compassPoint(bearingDegrees(from, to));
 
 // Shortest distance from a point to a polyline, in miles. Uses a flat projection around the
 // point, which is accurate to well under 1% over the tens of miles an evacuation covers.

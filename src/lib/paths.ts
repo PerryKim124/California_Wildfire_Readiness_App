@@ -38,11 +38,11 @@ export type ImprovementPath = {
 };
 
 const DEFS: { id: PathId; title: string; goal: string; icon: ImprovementPath["icon"]; weight: number; tasks: string[] }[] = [
-  { id: "leave", title: "Get out safely", goal: "Know two ways out, and have a vehicle ready for everyone.", icon: "route", weight: 1.3, tasks: ["evac-plan", "evac-second", "evac-zone", "evac-practice", "car-vehicle", "car-seats", "car-fuel"] },
-  { id: "connect", title: "Stay informed and connected", goal: "Get official alerts first, and make sure everyone can reach each other.", icon: "phone", weight: 1.2, tasks: ["home-location", "comm-alerts", "comm-outofarea", "comm-backup", "evac-meeting", "comm-share"] },
-  { id: "people", title: "Protect everyone at home", goal: "Make sure every person and pet can leave quickly, with help where it's needed.", icon: "users", weight: 1.0, tasks: ["home-ready", "home-roles", "home-needs", "pets-ready"] },
-  { id: "supplies", title: "Pack what you'll need", goal: "Have three days of essentials ready to grab.", icon: "box", weight: 0.9, tasks: ["sup-kit", "sup-water", "sup-masks", "sup-radio", "sup-docs"] },
-  { id: "home", title: "Harden your home", goal: "Give your home a better chance against embers.", icon: "shield", weight: 0.8, tasks: ["def-space", "def-roof"] },
+  { id: "leave", title: "Get out safely", goal: "Know two ways out, and have a vehicle ready for everyone.", icon: "route", weight: 1.3, tasks: ["evac-plan", "evac-second", "evac-zone", "evac-practice", "evac-grab", "evac-garage", "car-vehicle", "car-seats", "car-fuel"] },
+  { id: "connect", title: "Stay informed and connected", goal: "Get official alerts first, and make sure everyone can reach each other.", icon: "phone", weight: 1.2, tasks: ["home-location", "comm-alerts", "comm-outofarea", "comm-backup", "evac-meeting", "comm-share", "comm-paper", "comm-print"] },
+  { id: "people", title: "Protect everyone at home", goal: "Make sure every person and pet can leave quickly, with help where it's needed.", icon: "users", weight: 1.0, tasks: ["home-ready", "home-roles", "home-needs", "home-meds", "home-drill", "pets-ready"] },
+  { id: "supplies", title: "Pack what you'll need", goal: "Have three days of essentials ready to grab.", icon: "box", weight: 0.9, tasks: ["sup-kit", "sup-water", "sup-masks", "sup-radio", "sup-docs", "sup-firstaid", "sup-light", "sup-power", "sup-cash"] },
+  { id: "home", title: "Harden your home", goal: "Give your home a better chance against embers.", icon: "shield", weight: 0.8, tasks: ["def-space", "def-roof", "def-woodpile", "def-vents", "def-hose", "def-alarms"] },
 ];
 
 const TASK_PATH = new Map(DEFS.flatMap((d) => d.tasks.map((t) => [t, d.id] as const)));

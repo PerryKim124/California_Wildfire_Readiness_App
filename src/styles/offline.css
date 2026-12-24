@@ -1,0 +1,40 @@
+/* Offline banner, read-only plan view, and the "new version" prompt. Theme colors come from the
+   shared variables, so day and night both work. */
+
+.offline-region:empty{display:none}
+.offline-banner{margin:16px 34px 0;padding:14px 16px;border:1px solid var(--amber);border-radius:12px;background:var(--amber-2);color:var(--ink);display:grid;gap:10px}
+.offline-banner.copy{border-color:var(--blue);background:var(--blue-2)}
+.offline-head{display:flex;gap:12px;align-items:flex-start}
+.offline-icon{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--surface);color:var(--ink)}
+.offline-head b{display:block;font-size:15px;line-height:1.35}
+.offline-head small{display:block;color:var(--ink-2);font-size:13px;line-height:1.45;margin-top:2px}
+.offline-links{display:flex;flex-wrap:wrap;gap:8px}
+.offline-links button{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:8px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font-weight:650;font-size:13.5px;cursor:pointer}
+.offline-links button:hover{border-color:var(--ink-2)}
+.offline-links button:focus-visible,.update-prompt .btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.offline-blocked{margin:0;display:flex;align-items:center;gap:6px;font-weight:700;font-size:13.5px}
+
+.offline-note{display:flex;gap:6px;align-items:flex-start}
+.offline-hint{margin:6px 0 0;display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+.save-status.offline{border-color:var(--amber)}
+
+.map-offline,.evac-map-offline{min-height:240px;display:grid;place-content:center;justify-items:center;gap:6px;padding:24px;text-align:center;border-radius:12px;background:var(--surface-3);color:var(--muted)}
+.map-offline b,.evac-map-offline b{color:var(--ink);font-size:15px}
+.map-offline span,.evac-map-offline span{max-width:42ch;font-size:13.5px;line-height:1.5}
+
+.route-diagram.on-screen{margin:0;padding:12px}
+.route-diagram.on-screen figcaption{font-size:12.5px}
+
+.evac-readonly{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.evac-readonly>div{display:grid;gap:4px;min-width:0}
+.evac-readonly b{overflow-wrap:anywhere}
+
+.update-prompt{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 24px);padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:0 10px 30px #0004}
+.update-prompt span{font-size:14px}
+
+@media (max-width:900px){.offline-banner{margin:12px 14px 0}}
+@media (max-width:640px){
+  .offline-links button{flex:1 1 calc(50% - 8px);justify-content:center}
+  .map-offline,.evac-map-offline{min-height:180px}
+}
+@media (min-width:901px){.update-prompt{bottom:24px}}

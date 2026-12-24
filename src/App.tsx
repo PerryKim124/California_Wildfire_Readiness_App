@@ -1,12 +1,16 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FunctionsHttpError, type Session } from "@supabase/supabase-js";
-import { supabase, loadProgress, saveProgress } from "./lib/supabase";
-import { CurrentUserContext, FALLBACK_NAME, possessive, useCurrentUser, userFromSession } from "./lib/currentUser";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { FunctionsHttpError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
+import { supabase, authStorageKey, loadProgress, saveProgress } from "./lib/supabase";
+import { CurrentUserContext, FALLBACK_NAME, initialsFor, possessive, useCurrentUser, userFromSession, type CurrentUser } from "./lib/currentUser";
+import { OFFLINE, isOnline, markNetworkFailure, useBrowserOnline, markNetworkOk, setUnsavedChanges, useOnline, withTimeout } from "./lib/network";
+import { OfflineContext, readOfflinePlan, removeOfflinePlan, storedSessionUserId, useOffline, writeOfflinePlan, type OfflinePlan } from "./lib/offlinePlan";
+import OfflineBanner, { OfflinePlanSettings, useRequestedAccessTab } from "./components/OfflineBanner";
 import {
   ALL_RESOURCES, CA_COUNTIES, CONTACT_KINDS, HouseholdContext, MEMBER_TYPES, OWNER_ID, PET_CHECKS, PET_SPECIES, RESOURCE_CATALOG, ROLES, VEHICLE_POWER,
   MAX_EVAC_PLANS, activeEvacPlan, analyzeHousehold, countyLabel, demoProfile, emptyProfile, initials, loadHousehold, locationLong, locationShort, memberLabel, newEvacPlan, newId, newPet, petScore, plural, saveHousehold, savedEvacPlans, useHousehold,
   type Contact, type ContactKind, type EvacPlan, type EvacuationMap as EvacuationState, type HouseholdProfile, type MapPlace, type Member, type MemberType, type Pet, type ResourceStatus, type SaveState, type SavedRoute, type Vehicle,
 } from "./lib/household";
+import { OFFLINE_SAVE_ERROR } from "./lib/household";
 import { ADVISOR_QUESTIONS, type AdvisorContext } from "./lib/advisor";
 import { MENU_SUGGESTIONS, actionKey, newConversation, respondToAction, respondToText, type Action, type ConversationState, type Reply, type Suggestion } from "./lib/advisorEngine";
 import { loadKnowledge, type Block, type KnowledgeBase } from "./lib/calfireKnowledge";
@@ -22,6 +26,9 @@ import CommandMenu, { SHORTCUT, type Command } from "./components/CommandMenu";
 import { BottomNav, PAGES, SidebarNav } from "./components/Navigation";
 import ReadinessRing from "./components/ReadinessRing";
 import ScoreToast from "./components/ScoreToast";
+import GuestGuide from "./components/GuestGuide";
+import { clearGuestHousehold, readGuestHousehold, saveGuestHousehold } from "./lib/guest";
+import { useModalFocus } from "./lib/useModalFocus";
 import PageSkeleton from "./components/PageSkeleton";
 import ThemeToggle from "./components/ThemeToggle";
 import GameScene from "./components/GameScene";
@@ -34,14 +41,16 @@ import FireHistoryPanel, { BarChart, type Bar } from "./FireHistory";
 import { MONTHS, MONTHS_LONG, inSeason, loadFireHistory, summarize, type FireSeason, type HistorySummary } from "./lib/fireHistory";
 import { improvementPaths, phrase } from "./lib/paths";
 import { SOURCES, SOURCE_ORGS, type SourceOrg } from "./lib/sources";
-import { BANDS, PLAN_TASKS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain, syncPlanRecord, todayISO, type Readiness, type TaskCategory, type TaskState } from "./lib/readiness";
+import { BANDS, PLAN_TASKS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain, syncPlanRecord, taskMinutes, todayISO, type Readiness, type TaskCategory, type TaskState } from "./lib/readiness";
 import EvacuationMap, { type PickTarget } from "./EvacuationMap";
 import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
 import { getCaliforniaFires, type FireDetection } from "./lib/firms";
 import { getIncidents, type Incident } from "./lib/calfire";
 import { aqiLevel, getAirQuality, type AirQuality } from "./lib/airQuality";
-import { describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
+import { getWind, groupFires, headlineFire, windEffect, LIGHT_WIND_MPH, type FireGroup, type WindEffect, type WindReading, type WindResult } from "./lib/wind";
+import { ZONE_CHECK_MS, getHomeZone, getZoneStatus, parseZone, zoneCode, zonePlaceKey, zoneUrl, type ActiveZone, type HomeZone, type ZoneStatus } from "./lib/evacZone";
+import { compassPoint, describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
 import { activeLocale, useI18n } from "./lib/i18n";
 import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
 import "./enhancements.css";
@@ -81,7 +90,14 @@ function App() {
   const route = useRoute();
   const [session, setSession] = useState<Session | null>(null);
   const userId = session?.user.id;
-  const user = useMemo(() => userFromSession(session), [session]);
+  // The copy of the plan saved on this device (lib/offlinePlan.ts), while the app shows it read-only
+  // because the server can't be reached. offlineRef follows it without waiting for a render.
+  const [offlineCopy, setOfflineCopy] = useState<OfflinePlan | null>(null);
+  const offlineRef = useRef<OfflinePlan | null>(null);
+  const [blockedAt, setBlockedAt] = useState(0); // last time a change was refused while read-only
+  const [loadAttempt, setLoadAttempt] = useState(0); // bumped to load the household again after reconnecting
+  // Shown with the copy: the account's name, but never a session usable for server requests.
+  const user = useMemo<CurrentUser>(() => session || !offlineCopy ? userFromSession(session) : offlineUser(offlineCopy.name), [session, offlineCopy]);
   const active = route.page ?? "Dashboard";
   const planTab: PlanTab = route.planTab ?? "todo";
   const setPlanTab = useCallback((tab: PlanTab) => navigate(tab === "plan" ? "/plan/emergency-plan" : "/plan", { quiet: true }), []);
@@ -104,24 +120,32 @@ function App() {
   const previousUserId = useRef<string | undefined>(undefined);
 
   // Household profile: the guest demo until someone signs in, then that account's own data.
-  const [household, setHousehold] = useState<HouseholdProfile>(demoProfile);
+  const [household, setHousehold] = useState<HouseholdProfile>(() => readGuestHousehold() ?? demoProfile());
   const [saveState, setSaveState] = useState<SaveState>("local");
   const [saveError, setSaveError] = useState<string | null>(null);
   const householdOwner = useRef<string | undefined>(undefined); // account the loaded profile belongs to; saving is only allowed for it
   const householdDirty = useRef(false);
   const pendingSave = useRef<{ userId: string; profile: HouseholdProfile } | null>(null);
-  const updateHousehold = useCallback((change: (p: HouseholdProfile) => HouseholdProfile) => { householdDirty.current = true; setHousehold(change); }, []);
+  const updateHousehold = useCallback((change: (p: HouseholdProfile) => HouseholdProfile) => {
+    if (offlineRef.current) { setBlockedAt(Date.now()); return; } // the device copy can't be changed
+    householdDirty.current = true; setHousehold(change);
+  }, []);
 
   // The readiness score is computed from the household profile, never stored as a free number.
   const readiness = useMemo(() => computeReadiness(household), [household]);
   const score = useAnimatedNumber(readiness.score);
-  const setTaskDone = useCallback((id: string, done: boolean) => updateHousehold((p) => {
-    const next = { ...p.plan.done };
-    if (done) next[id] = todayISO(); else delete next[id];
-    return { ...p, plan: { ...p.plan, done: next } };
-  }), [updateHousehold]);
+  const lastTask = useRef<{ id: string; at: number } | null>(null); // offered as "Undo" in the score toast
+  const setTaskDone = useCallback((id: string, done: boolean) => {
+    lastTask.current = done ? { id, at: Date.now() } : null;
+    updateHousehold((p) => {
+      const next = { ...p.plan.done };
+      if (done) next[id] = todayISO(); else delete next[id];
+      return { ...p, plan: { ...p.plan, done: next } };
+    });
+  }, [updateHousehold]);
   // Date automatic tasks when they're first satisfied and log today's score for the Progress tracker.
   useEffect(() => {
+    if (offlineRef.current) return; // nothing is recorded into the read-only device copy
     const plan = syncPlanRecord(household, readiness);
     if (plan) updateHousehold((p) => ({ ...p, plan }));
   }, [readiness]);
@@ -140,6 +164,15 @@ function App() {
     if (!pending) return;
     pendingSave.current = null;
     const error = await queueSave(pending.userId, pending.profile);
+    if (error === OFFLINE_SAVE_ERROR) {
+      // Keep the edits and try again when the connection is back (see the retry effect below).
+      // Only the newest edits are ever written, through the same queue, so order is kept.
+      markNetworkFailure();
+      if (!pendingSave.current) pendingSave.current = pending;
+      if (householdOwner.current === pending.userId) { setSaveError(error); setSaveState("offline"); }
+      return;
+    }
+    if (!error) { markNetworkOk(); keepOfflineCopy(pending.userId, pending.profile); }
     if (householdOwner.current === pending.userId) { setSaveError(error); setSaveState(error ? "error" : "saved"); }
   };
 
@@ -149,6 +182,7 @@ function App() {
   const latestHousehold = useRef(household);
   latestHousehold.current = household;
   const saveNow = async (): Promise<string | null> => {
+    if (offlineRef.current) return "You're offline. Reconnect to make changes.";
     if (!userId) return "Sign in to save your household.";
     if (householdOwner.current !== userId) return "Your household hasn't loaded, so changes can't be saved. Refresh the page and try again.";
     const profile = latestHousehold.current;
@@ -156,10 +190,23 @@ function App() {
     const error = await queueSave(userId, profile);
     if (householdOwner.current === userId) {
       if (error && !pendingSave.current) pendingSave.current = { userId, profile };
-      setSaveError(error); setSaveState(error ? "error" : "saved");
+      if (error === OFFLINE_SAVE_ERROR) markNetworkFailure();
+      else if (!error) { markNetworkOk(); keepOfflineCopy(userId, profile); }
+      setSaveError(error); setSaveState(error === OFFLINE_SAVE_ERROR ? "offline" : error ? "error" : "saved");
     }
     return error;
   };
+
+  // Edits made while offline are saved as soon as the connection is back (checked every 15 s too,
+  // because the browser's "online" event isn't reliable).
+  useEffect(() => {
+    if (saveState !== "offline") return;
+    const retry = () => { if (navigator.onLine !== false) void flushHousehold(); };
+    window.addEventListener("online", retry);
+    const timer = window.setInterval(retry, 15_000);
+    return () => { window.removeEventListener("online", retry); window.clearInterval(timer); };
+  }, [saveState]);
+  useEffect(() => { setUnsavedChanges(saveState === "saving" || saveState === "offline"); }, [saveState]);
 
   // Save household edits shortly after they happen (debounced so typing doesn't spam the database).
   useEffect(() => {
@@ -170,32 +217,117 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [household, userId]);
 
+  // A guest's changes to the sample household survive a refresh, in this tab only.
+  useEffect(() => {
+    if (!userId && saveState === "local" && !householdOwner.current && householdDirty.current) saveGuestHousehold(household);
+  }, [household, userId, saveState]);
+
   const showGuestHousehold = () => {
+    clearGuestHousehold();
     householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
     setHousehold(demoProfile()); setSaveState("local"); setSaveError(null);
+  };
+
+  // ---- the offline copy -------------------------------------------------------------
+  const userName = useRef(user.name);
+  userName.current = user.name;
+  /** Update the device copy after a successful load or save of this account's household. */
+  const keepOfflineCopy = (id: string, profile: HouseholdProfile) => { if (householdOwner.current === id) writeOfflinePlan(id, profile, userName.current); };
+  /** Show the device copy, read-only. Nothing is saved, and the server isn't asked for anything with it. */
+  const showOfflineCopy = (copy: OfflinePlan) => {
+    markNetworkFailure();
+    const same = offlineRef.current?.userId === copy.userId && offlineRef.current.savedAt === copy.savedAt;
+    offlineRef.current = same ? offlineRef.current : copy;
+    householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
+    if (!same) { setOfflineCopy(copy); setHousehold(copy.profile); }
+    setSaveState("readonly"); setSaveError(null); setReady(true); setSessionChecked(true);
+    // Open the plan rather than the landing, sign-in, or setup page.
+    if (currentRoute().entry !== "app") navigate("/dashboard", { replace: true });
+  };
+  /** Stop showing the copy (signed out, session no longer valid, or removed in Settings). */
+  const exitOfflineCopy = (to: string | null) => {
+    if (!offlineRef.current) return;
+    offlineRef.current = null; setOfflineCopy(null);
+    showGuestHousehold(); setReady(true);
+    if (to) navigate(to);
+  };
+  const leaveOfflineCopy = () => {
+    if (!offlineRef.current) return;
+    if (!userId) { exitOfflineCopy("/"); return; }
+    // Signed in, but the household can't load until the connection is back.
+    offlineRef.current = null; setOfflineCopy(null);
+    setHousehold(emptyProfile()); setSaveState("error"); setSaveError("Couldn't load your household: you're offline. Reconnect to see it. Changes won't be saved.");
   };
 
   // Keep the session in sync with Supabase (sign in, sign out, name changes, page reloads).
   useEffect(() => {
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); if (!data.session) setReady(true); }).catch(() => setReady(true)).finally(() => setSessionChecked(true));
-    const { data } = supabase.auth.onAuthStateChange((event, s) => {
+    const auth = supabase.auth;
+    // Offline, an expired access token can't be refreshed, so getSession() reports no session
+    // (after retrying for about 25 seconds) even though the person never signed out; supabase-js
+    // keeps that session in storage. So the device copy is shown when it belongs to the account
+    // whose session is still stored here. No stored session means signed out (or removed by
+    // Supabase as invalid), and the copy goes too.
+    const stored = readOfflinePlan();
+    const copy = stored && storedSessionUserId(authStorageKey) === stored.userId ? stored : null;
+    if (stored && !copy) removeOfflinePlan();
+    let settled = false;
+    if (copy && navigator.onLine === false) showOfflineCopy(copy);
+    // A connection that accepts requests but never answers: don't keep a skeleton up meanwhile.
+    const slow = copy ? window.setTimeout(() => { if (!settled) showOfflineCopy(copy); }, 5000) : undefined;
+    auth.getSession().then(({ data, error }) => {
+      settled = true;
+      setSession(data.session);
+      if (data.session) return;
+      if (copy && error && isAuthRetryableFetchError(error)) { showOfflineCopy(copy); return; }
+      if (copy) { removeOfflinePlan(); exitOfflineCopy("/signin"); }
+      setReady(true);
+    }).catch(() => { settled = true; if (copy) showOfflineCopy(copy); else setReady(true); }).finally(() => setSessionChecked(true));
+    const { data } = auth.onAuthStateChange((event, s) => {
       setSession(s);
       if (event === "PASSWORD_RECOVERY") { recovering.current = true; setResetting(true); }
+      // Signed out (here or in another tab), or Supabase found the session invalid.
+      if (event === "SIGNED_OUT") { removeOfflinePlan(); exitOfflineCopy("/signin"); }
     });
-    return () => data.subscription.unsubscribe();
+    return () => { window.clearTimeout(slow); data.subscription.unsubscribe(); };
   }, []);
+
+  // While showing the copy, keep trying to reconnect: restore the session, then load the newest
+  // household from Supabase (the load below) before anything can be changed again.
+  useEffect(() => {
+    if (!offlineCopy || !supabase) return;
+    const auth = supabase.auth;
+    let busy = false, stopped = false;
+    const attempt = async () => {
+      if (busy || stopped || navigator.onLine === false) return;
+      busy = true;
+      try {
+        const { data, error } = await withTimeout(auth.getSession(), 15_000, "Reconnecting");
+        if (stopped) return;
+        if (data.session) { setLoadAttempt((n) => n + 1); setSession(data.session); }
+        else if (!error || !isAuthRetryableFetchError(error)) { removeOfflinePlan(); exitOfflineCopy("/signin"); }
+      } catch { /* still offline */ } finally { busy = false; }
+    };
+    window.addEventListener("online", attempt);
+    const timer = window.setInterval(attempt, 20_000);
+    return () => { stopped = true; window.removeEventListener("online", attempt); window.clearInterval(timer); };
+  }, [offlineCopy]);
 
   // When the account changes, load that account's progress and household.
   // Accounts without a household profile yet go through household setup.
   useEffect(() => {
     const signedOut = previousUserId.current && !userId;
     previousUserId.current = userId;
-    if (signedOut) { showGuestHousehold(); setReady(true); navigate("/"); return; }
+    if (signedOut) { offlineRef.current = null; setOfflineCopy(null); showGuestHousehold(); setReady(true); navigate("/"); return; }
     if (!userId) return;
-    // Never show (or save) the previous account's household while this one loads.
+    // This account's device copy stays on screen (read-only) while its newest household loads.
+    // Never show (or save) another account's household while this one loads.
+    const shown = offlineRef.current?.userId === userId ? offlineRef.current : null;
+    const deviceCopy = readOfflinePlan();
+    const copy = shown ?? (deviceCopy?.userId === userId ? deviceCopy : null);
     householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
-    setHousehold(emptyProfile()); setSaveState("idle"); setSaveError(null);
+    if (!shown) { offlineRef.current = null; setOfflineCopy(null); setHousehold(emptyProfile()); setSaveState("idle"); setSaveError(null); }
+    if (copy && navigator.onLine === false) { showOfflineCopy(copy); return; } // the reconnect loop loads it later
     let cancelled = false;
     // Where a signed-in person lands: setup if it isn't finished; the page they asked for if it's
     // an app page; otherwise the dashboard.
@@ -204,30 +336,63 @@ function App() {
       else if (currentRoute().entry !== "app") navigate("/dashboard", { replace: true });
       else restoreScroll();
     };
-    Promise.all([loadProgress(userId), loadHousehold(userId)]).then(([saved, loaded]) => {
+    Promise.all([withTimeout(loadProgress(userId), 12_000).catch(() => null), loadHousehold(userId)]).then(([saved, loaded]) => {
       if (cancelled) return;
+      // Server unreachable: show this account's device copy if there is one. A permission error
+      // or a missing household is an answer from the server, not being offline.
+      if (loaded.offline) { markNetworkFailure(); if (copy) { showOfflineCopy(copy); return; } }
       setReady(true);
       householdDirty.current = false;
+      offlineRef.current = null; setOfflineCopy(null);
       setHousehold(loaded.profile ?? emptyProfile());
       if (loaded.error) {
         // Don't risk overwriting a household we couldn't read: keep edits local and say so.
-        setSaveState("error"); setSaveError(`Couldn't load your household (${loaded.error}). Changes won't be saved.`);
-        afterRecovery.current = saved ? "app" : "setup";
+        setSaveState("error"); setSaveError(loaded.offline ? "Couldn't load your household: you're offline and this device has no saved copy. Reconnect to load it. Changes won't be saved." : `Couldn't load your household (${loaded.error}). Changes won't be saved.`);
+        afterRecovery.current = saved || loaded.offline ? "app" : "setup";
         if (!recovering.current) enter();
         return;
       }
+      markNetworkOk();
+      setSaveState("idle");
       householdOwner.current = userId;
+      if (loaded.profile) keepOfflineCopy(userId, loaded.profile);
       afterRecovery.current = saved && loaded.profile ? "app" : "setup";
       // During password recovery, stay on the "set a new password" screen.
       if (!recovering.current) enter();
     });
     return () => { cancelled = true; };
-  }, [userId]);
+  }, [userId, loadAttempt]);
 
   const signOut = async () => {
-    await flushHousehold();
-    await supabase?.auth.signOut();
+    const unsavedOffline = !offlineRef.current && saveState === "offline" && !!pendingSave.current;
+    if (unsavedOffline && !window.confirm(t("Your latest changes aren't saved yet because you're offline. Sign out anyway? Those changes will be lost."))) return;
+    if (!offlineRef.current && !unsavedOffline) await flushHousehold();
+    // The device copy goes first, so even if signing out stalls, reopening the app can't show it.
+    removeOfflinePlan();
+    await signOutOnDevice();
+    offlineRef.current = null; setOfflineCopy(null); setSession(null);
     showGuestHousehold(); navigate("/");
+  };
+
+  // Deletes the account through the delete-account Edge Function (only the server may remove a
+  // sign-in), then clears this device. Resolves to an error message, or null when it's gone.
+  const deleteAccount = async (email: string): Promise<string | null> => {
+    if (!supabase || !userId) return "Sign in to delete your account.";
+    await saveQueue.current; // let a save that's already running finish first
+    const { error } = await supabase.functions.invoke("delete-account", { body: { confirmEmail: email }, timeout: 30_000 });
+    if (error) {
+      if (!(error instanceof FunctionsHttpError)) return "Couldn't confirm that your account was deleted. Check your connection, then try again.";
+      const response = error.context as Response;
+      const body = await response.json().catch(() => null);
+      if (response.status === 404 && body?.code === "NOT_FOUND") return "Account deletion isn't set up on this site yet, so nothing was deleted.";
+      return body?.error ?? "Your account couldn't be deleted. Please try again.";
+    }
+    showGuestHousehold(); // also stops any waiting autosave
+    clearAccountFromDevice(userId);
+    removeOfflinePlan();
+    await supabase.auth.signOut({ scope: "local" });
+    navigate("/");
+    return null;
   };
 
   const finishSetup = async () => {
@@ -275,15 +440,17 @@ function App() {
 
   const householdContext = { profile: household, update: updateHousehold, saveState, saveError, saveNow };
   const readinessContext = { readiness, score, setTaskDone, go, planTab, setPlanTab };
-  const withContext = (content: ReactNode) => <CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider>;
+  const offlineContext = { readOnly: !!offlineCopy, savedAt: offlineCopy?.savedAt ?? null, blocked: () => setBlockedAt(Date.now()), leaveCopy: leaveOfflineCopy,
+    saveCopyNow: () => { if (userId && !offlineRef.current && (saveState === "saved" || saveState === "idle")) keepOfflineCopy(userId, latestHousehold.current); } };
+  const withContext = (content: ReactNode) => <OfflineContext.Provider value={offlineContext}><CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider></OfflineContext.Provider>;
 
   if (resetting) return <ResetPassword email={user.email} onDone={() => { recovering.current = false; setResetting(false); navigate(userId ? (afterRecovery.current === "setup" ? "/setup" : "/dashboard") : "/", { replace: true }); }}/>;
-  if (route.entry === "landing") return <><Landing onStart={() => userId ? navigate("/setup") : openAuth("signup")} onSignIn={() => userId ? navigate("/dashboard") : openAuth("signin")} onExplore={() => navigate("/dashboard")}/>{commandMenu}</>;
-  if (route.entry === "auth") return <Auth key={route.path} initialMode={route.authMode} onBack={() => navigate("/")}/>;
+  if (route.entry === "landing") return <><Landing signedIn={!!userId} onStart={() => userId ? navigate("/setup") : openAuth("signup")} onSignIn={() => userId ? navigate("/dashboard") : openAuth("signin")} onExplore={() => navigate("/dashboard")}/>{commandMenu}</>;
+  if (route.entry === "auth") return <Auth initialMode={route.authMode} onBack={() => navigate("/")} onGuest={() => navigate("/dashboard")}/>;
   if (route.entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
 
   return withContext(<div className="app">
-    <AlertPointSync/>
+    {!offlineCopy && <AlertPointSync/>}
     <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
       <button type="button" className="brand" onClick={() => go("Dashboard")} aria-label={t("ReadyCA dashboard")}><BrandMark/><span><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></span></button>
       <SidebarNav active={active} onGo={go}/>
@@ -314,8 +481,10 @@ function App() {
         {panel === "help" && <HelpPanel onClose={() => setPanel(null)}/>}
       </header>
 
+      <OfflineBanner blockedAt={blockedAt} go={go}/>
       <main>{!ready ? <PageSkeleton/> : <>
-        {active === "Dashboard" && <Dashboard openScore={() => setScoreOpen(true)}/>}
+        <ZoneBanner go={go}/>
+        {active === "Dashboard" && <Dashboard openScore={() => setScoreOpen(true)} guide={!user.signedIn && saveState === "local" && <GuestGuide onGo={go} onSignUp={() => openAuth("signup")} onReset={showGuestHousehold}/>}/>}
         {active === "My Household" && <Household onSignIn={() => openAuth("signin")}/>}
         {active === "Wildfire Risk" && <RiskMap go={go}/>}
         {active === "Evacuation" && <Evacuation onSignIn={() => openAuth("signin")}/>}
@@ -324,16 +493,32 @@ function App() {
         {active === "Progress" && <Progress/>}
         {active === "Preparedness Plan" && <PreparednessPlan score={score}/>}
         {active === "Accessibility" && <Accessibility onSignIn={() => openAuth("signin")}/>}
-        {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut}/>}
+        {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut} userId={userId} onDeleteAccount={deleteAccount}/>}
       </>}</main>
     </div>
     {scoreOpen && <ScoreModal close={() => setScoreOpen(false)}/>}
     {ready && <SensoryAlertHost/>}
     {menuOpen && <div className="scrim mobile-only" onClick={() => setMenuOpen(false)}/>}
-    <ScoreToast score={readiness.score} owner={ready ? userId ?? "guest" : null}/>
+    <ScoreToast score={readiness.score} owner={ready ? userId ?? "guest" : null} lastTask={lastTask} onUndo={(id) => setTaskDone(id, false)}/>
     <BottomNav active={active} onGo={go} onMore={() => setMenuOpen(true)}/>
     {commandMenu}
   </div>);
+}
+
+/** The account shown with the device copy while offline: its name only, never a usable session. */
+function offlineUser(name: string): CurrentUser {
+  const shown = name.trim() || FALLBACK_NAME;
+  return { signedIn: true, name: shown, firstName: shown.split(/\s+/)[0], initials: initialsFor(shown), email: null };
+}
+
+/** Signs out on this device even with no connection. supabase-js removes the stored session when
+ *  the server can't be reached; if the call stalls, the stored session is removed directly. */
+async function signOutOnDevice() {
+  if (!supabase) return;
+  try { await withTimeout(supabase.auth.signOut(), 6000, "Signing out"); } catch { /* offline or slow */ }
+  if (authStorageKey) for (const key of [authStorageKey, `${authStorageKey}-user`, `${authStorageKey}-code-verifier`]) {
+    try { localStorage.removeItem(key); } catch { /* storage blocked */ }
+  }
 }
 
 function HouseholdSetup({onComplete}:{onComplete:()=>void}) {
@@ -389,11 +574,19 @@ function greetingFor(date: Date) {
 }
 
 
+/** Shows its children only when online: map tiles and live layers can't load offline. */
+function OnlineOnly({ what, children }: { what: string; children: ReactNode }) {
+  const online = useOnline();
+  const { t } = useI18n();
+  if (online) return <>{children}</>;
+  return <div className="map-offline"><Icon name="close" size={18}/><b>{t("{what} is unavailable offline.", { what: t(what) })}</b><span>{t("It loads again when you reconnect. Your saved routes and directions are on the Evacuation page.")}</span></div>;
+}
+
 function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
-    <div className="map-layout"><section className="card map-panel"><FireMap/><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
+    <div className="map-layout"><section className="card map-panel"><OnlineOnly what="The live fire map"><FireMap/></OnlineOnly><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
     <LiveFirePanel go={go}/></div>
-    <div className="risk-extra"><IncidentsCard/><AirQualityCard/></div>
+    <div className="risk-extra"><EvacZoneCard go={go}/><IncidentsCard/><AirQualityCard/><WindCard/></div>
     <FireHistoryPanel/>
   </div>;
 }
@@ -406,14 +599,17 @@ const DISTANCE_BINS: [number, number, string][] = [[0, 15, "0–15"], [15, 50, "
 function LiveFirePanel({ go }: { go: (n: string) => void }) {
   const { update } = useHousehold();
   const s = useLocalFireStatus();
+  const wind = useWindAtHome();
+  const { zone } = useEvacZone();
   const { t, tn } = useI18n();
+  const windFire = wind.state === "ok" ? wind.headline : null;
   const setRadius = (miles: number) => update((p) => ({ ...p, preferences: { ...p.preferences, fireRadiusMiles: miles } }));
   const ranked = "ranked" in s && s.ranked ? s.ranked : [];
   const at = "at" in s ? s.at : null;
   const head = s.state === "near" ? { tone: "orange", title: t("Fire detected {miles} mi {dir} of home", { miles: Math.round(s.nearest!.miles), dir: t(s.direction) }) }
     : s.state === "watch" ? { tone: "orange", title: tn(s.nearby!, "{n} fire detection within {radius} mi", "{n} fire detections within {radius} mi", { radius: s.radius }) }
     : s.state === "clear" ? { tone: "green", title: t("No fire detections within {radius} mi", { radius: s.radius }) }
-    : s.state === "error" ? { tone: "gray", title: t("Live fire data is unavailable right now") }
+    : s.state === "error" ? { tone: "gray", title: t(s.offline ? "Live fire detections: unavailable offline" : "Live fire data is unavailable right now") }
     : s.state === "no-location" ? { tone: "gray", title: t("Set your location to see fires near you") }
     : { tone: "gray", title: t("Checking live fire detections…") };
   const bars: Bar[] = DISTANCE_BINS.map(([lo, hi, label]) => {
@@ -422,8 +618,9 @@ function LiveFirePanel({ go }: { go: (n: string) => void }) {
   });
   return <aside className="card risk-side live-fire">
     <span className="kicker">{t("NEAR YOUR HOME")}</span>
-    <Badge tone={head.tone === "gray" ? "blue" : head.tone as "green" | "orange"}>{t("Live · NASA satellites, last 24 hours")}</Badge>
+    <Badge tone={head.tone === "gray" ? "blue" : head.tone as "green" | "orange"}>{t(s.state === "error" && s.offline ? "Unavailable offline" : "Live · NASA satellites, last 24 hours")}</Badge>
     <h3 className={`live-fire-head ${head.tone}`}>{head.title}</h3>
+    {windFire && (s.state === "near" || s.state === "watch") && <p className="live-note wind-line"><Icon name="wind" size={14}/> <span>{windHeadline(windFire, t)}. {t(WIND_CAUTION)}</span></p>}
     {s.state === "no-location" && <Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button>}
     {(s.state === "near" || s.state === "watch" || s.state === "clear") && <>
       <div className="radius-pick"><span id="radius-label">{t("Alert radius")}</span>
@@ -441,7 +638,7 @@ function LiveFirePanel({ go }: { go: (n: string) => void }) {
     <hr/>
     <p className="live-note">{t("Satellites detect heat, not official incidents. For evacuation orders and containment, check official sources:")}</p>
     <div className="live-links">
-      <a href="https://protect.genasys.com/" target="_blank" rel="noreferrer">{t("Evacuation orders & zones")} <Icon name="arrow" size={14}/></a>
+      <a href={zoneUrl(zone?.id ?? null)} target="_blank" rel="noreferrer">{zone ? t("Live status for your zone, {zone}", { zone: zoneCode(zone.id) }) : t("Evacuation orders & zones")} <Icon name="arrow" size={14}/></a>
       <a href="https://www.fire.ca.gov/incidents" target="_blank" rel="noreferrer">{t("CAL FIRE active incidents")} <Icon name="arrow" size={14}/></a>
     </div>
     <Button onClick={() => go("Evacuation")}>{t("Plan evacuation route")} <Icon name="arrow"/></Button>
@@ -469,6 +666,8 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
   const user = useCurrentUser();
   const { profile, saveNow } = useHousehold();
   const { go } = useReadiness();
+  const online = useOnline();
+  const { readOnly } = useOffline();
   const [confirm, setConfirm] = useState<CheckinStatus | null>(null);
   const [sending, setSending] = useState(false);
   const busy = useRef(false);
@@ -490,7 +689,8 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
   return <section className="card checkin-card no-print">
     <div className="card-heading"><div><span className="kicker">CHECK IN</span><h3>Let your people know you're OK</h3>
       <p>{people.length ? `One tap emails ${people.length === 1 ? "1 person" : `${people.length} people`}: ${people.map((p) => `${p.name} (${p.role})`).join(", ")}.` : "Emails go to your caregivers and to contacts with an email address."}</p></div></div>
-    {!user.signedIn ? <div className="settings-inline"><div><b>Sign in to send check-ins</b><small>Check-ins go to the people in your saved household.</small></div><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div>
+    {!online || readOnly ? <div className="settings-inline"><div><b>Check-ins need an internet connection</b><small>Call or text your people instead. You can send a check-in once you reconnect.</small></div></div>
+      : !user.signedIn ? <div className="settings-inline"><div><b>Sign in to send check-ins</b><small>Check-ins go to the people in your saved household.</small></div><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div>
       : !people.length ? <div className="settings-inline"><div><b>No one to email yet</b><small>Add a caregiver's email, or a contact with an email address.</small></div><div className="checkin-setup"><Button variant="secondary" onClick={() => go("Accessibility")}>Add a caregiver</Button><Button variant="ghost" onClick={() => go("My Household")}>Add a contact</Button></div></div>
       : confirm ? <div className="checkin-confirm" role="group" aria-label="Confirm check-in"><b>Send “{label(confirm)}” to {people.length === 1 ? "1 person" : `${people.length} people`}?</b>
         <div><Button icon="check" disabled={sending} onClick={() => send(confirm)}>{sending ? "Sending…" : "Send"}</Button><Button variant="ghost" disabled={sending} onClick={() => setConfirm(null)}>Cancel</Button></div></div>
@@ -544,46 +744,56 @@ function useHomePlace(profile: HouseholdProfile, ignoreExact = false): { place: 
   const { city, county } = profile.location;
   const query = county ? `${city ? `${city}, ` : ""}${county} County, California` : "";
   const [found, setFound] = useState<{ query: string; place: MapPlace | null } | null>(null);
+  const online = useOnline();
   useEffect(() => {
-    if (exact || !query) return;
+    if (exact || !query || !online) return;
     const controller = new AbortController();
     searchPlaces(query, controller.signal).then((results) => setFound({ query, place: results[0] ?? null }), () => { if (!controller.signal.aborted) setFound({ query, place: null }); });
     return () => controller.abort();
-  }, [exact, query]);
+  }, [exact, query, online]);
   if (exact) return { place: exact, approximate: false, loading: false };
   if (!query) return { place: null, approximate: false, loading: false };
+  if (!online && found?.query !== query) return { place: null, approximate: true, loading: false };
   const current = found?.query === query ? found : null;
   return { place: current?.place ?? null, approximate: true, loading: !current };
 }
 
 // CAL FIRE's named incidents, shared by the Wildfire Risk page and notifications.
 function useIncidents() {
+  // Tries whenever the browser has a connection, even if another request just failed; only the
+  // wording of a failure depends on whether the app thinks it's offline.
+  const appOnline = useOnline();
+  const online = useBrowserOnline();
   const [state, setState] = useState<{ incidents: Incident[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ incidents: [], retrievedAt: null, error: null, loading: true });
   useEffect(() => {
+    if (!online) { setState({ incidents: [], retrievedAt: null, error: OFFLINE, loading: false }); return; }
+    setState((s) => (s.error === OFFLINE ? { ...s, error: null, loading: true } : s));
     let cancelled = false;
     getIncidents().then(
       (r) => { if (!cancelled) setState({ incidents: r.incidents, retrievedAt: r.retrievedAt, error: null, loading: false }); },
-      (e: unknown) => { if (!cancelled) setState({ incidents: [], retrievedAt: null, error: e instanceof Error ? e.message : "CAL FIRE incidents are unavailable.", loading: false }); },
+      (e: unknown) => { if (!cancelled) setState({ incidents: [], retrievedAt: null, error: !isOnline() ? OFFLINE : e instanceof Error ? e.message : "CAL FIRE incidents are unavailable.", loading: false }); },
     );
     return () => { cancelled = true; };
-  }, []);
+  }, [online, appOnline]);
   return state;
 }
 
 // Air quality at home (city center when no exact pin), for the dashboard and Wildfire Risk page.
-type AirAtHome = { state: "loading" | "no-location" | "error" } | { state: "ok"; data: AirQuality; aqi: number; level: ReturnType<typeof aqiLevel>; approximate: boolean };
+type AirAtHome = { state: "loading" | "no-location" } | { state: "error"; offline?: boolean } | { state: "ok"; data: AirQuality; aqi: number; level: ReturnType<typeof aqiLevel>; approximate: boolean };
 function useAirQualityAtHome(): AirAtHome {
   const { profile } = useHousehold();
   const home = useHomePlace(profile);
   const lat = home.place?.lat, lng = home.place?.lng;
   const [state, setState] = useState<{ key: string; data: AirQuality | null; error: string | null } | null>(null);
+  const online = useOnline();
   const key = lat != null && lng != null ? `${lat},${lng}` : "";
   useEffect(() => {
-    if (lat == null || lng == null) return;
+    if (lat == null || lng == null || !online) return;
     let cancelled = false;
     getAirQuality(lat, lng).then((data) => { if (!cancelled) setState({ key, data, error: null }); }, (e: unknown) => { if (!cancelled) setState({ key, data: null, error: e instanceof Error ? e.message : "Air quality is unavailable." }); });
     return () => { cancelled = true; };
-  }, [key]);
+  }, [key, online]);
+  if (!online) return { state: "error", offline: true }; // never an earlier reading shown as current
   if (!home.place) return { state: home.loading ? "loading" : "no-location" };
   const current = state?.key === key ? state : null;
   if (!current) return { state: "loading" };
@@ -620,6 +830,7 @@ function IncidentsCard() {
   return <section className="card incidents-card">
     <div className="card-heading"><div><span className="kicker">{t("CAL FIRE INCIDENTS")}</span><h2>{t("Named fires in California")}</h2></div>{retrievedAt && <span className="updated">{t("Updated {when}", { when: timeAgo(retrievedAt, t) })}</span>}</div>
     {loading ? <p className="live-note"><Icon name="clock" size={14}/> {t("Loading CAL FIRE incidents…")}</p>
+      : error === OFFLINE ? <p className="live-note offline-note"><Icon name="close" size={14}/> <span><b>{t("Unavailable offline.")}</b> {t("CAL FIRE incidents load when you reconnect.")}</span></p>
       : error ? <p className="live-note"><Icon name="close" size={14}/> {t("CAL FIRE's incident list couldn't be loaded.")} <a href={INCIDENTS_PAGE} target="_blank" rel="noreferrer">{t("Open it on fire.ca.gov")}</a></p>
       : !list.length ? <p className="incidents-empty"><Icon name="check" size={16}/> <span><b>{t("No active CAL FIRE incidents right now.")}</b> {t("Smaller fires may still appear as satellite detections on the map.")}</span></p>
       : <>
@@ -657,6 +868,7 @@ function AirQualityCard() {
   let body: ReactNode;
   if (aq.state !== "ok") body = aq.state === "no-location" ? <><p className="live-note">{t("Set your location to see air quality near home.")}</p><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button></>
     : aq.state === "loading" ? <p className="live-note"><Icon name="clock" size={14}/> {t("Loading air quality…")}</p>
+    : aq.state === "error" && aq.offline ? <p className="live-note offline-note"><Icon name="close" size={14}/> <span><b>{t("Unavailable offline.")}</b> {t("Air quality loads when you reconnect.")}</span></p>
     : <p className="live-note"><Icon name="close" size={14}/> {t("Air quality couldn't be loaded.")} <a href="https://fire.airnow.gov/" target="_blank" rel="noreferrer">{t("Check AirNow")}</a></p>;
   else {
     const blocks: Bar[] = [];
@@ -686,6 +898,278 @@ function AirQualityCard() {
   </section>;
 }
 
+// ---- wind -------------------------------------------------------------------------
+
+const WIND_CAUTION = "Wind can shift quickly, and embers can travel a mile or more. Follow official evacuation orders.";
+type Translate = (text: string, vars?: Record<string, string | number>) => string;
+type WindFire = FireGroup & { effect: WindEffect; wind: WindReading };
+type WindAtHome = { state: "loading" | "no-location" | "error" }
+  | { state: "ok"; home: WindReading; fires: WindFire[]; headline: WindFire | null; firesKnown: boolean; radius: number; approximate: boolean; retrievedAt: string };
+
+// Wind at home and at the nearest fires inside the alert radius, in one shared request.
+function useWindAtHome(): WindAtHome {
+  const { profile } = useHousehold();
+  const home = useHomePlace(profile);
+  const fire = useLocalFireStatus();
+  const [result, setResult] = useState<{ key: string; data: WindResult | null } | null>(null);
+  const at: [number, number] | null = home.place ? [home.place.lat, home.place.lng] : null;
+  const groups = at && "ranked" in fire && fire.ranked ? groupFires(at, fire.ranked.map((r) => ({ point: [r.f.latitude, r.f.longitude], miles: r.miles })), fire.radius) : [];
+  // Wait for the fire check, so home and fires go in the same request.
+  const points = at && fire.state !== "loading" ? [at, ...groups.map((g) => g.point)] : [];
+  const key = points.join(";");
+  useEffect(() => {
+    if (!key) return;
+    let cancelled = false;
+    getWind(points).then((data) => { if (!cancelled) setResult({ key, data }); }, () => { if (!cancelled) setResult({ key, data: null }); });
+    return () => { cancelled = true; };
+  }, [key]);
+  if (!home.place) return { state: home.loading ? "loading" : "no-location" };
+  const current = key && result?.key === key ? result : null;
+  if (!current) return { state: "loading" };
+  if (!current.data) return { state: "error" };
+  const [atHome, ...atFires] = current.data.readings;
+  const fires = groups.map((g, i): WindFire => ({ ...g, wind: atFires[i], effect: windEffect({ fireBearing: g.bearing, miles: g.miles, approximate: home.approximate, speed: atFires[i].speed, from: atFires[i].from }) }));
+  return { state: "ok", home: atHome, fires, headline: headlineFire(fires), firesKnown: fire.state !== "error", radius: fire.radius, approximate: home.approximate, retrievedAt: current.data.retrievedAt };
+}
+
+const WIND_HEADLINES: Record<WindEffect, string> = {
+  toward: "Wind is blowing from a fire {miles} mi {dir} toward your home",
+  across: "Wind at a fire {miles} mi {dir} is blowing across the direction of your home",
+  away: "Wind at a fire {miles} mi {dir} is blowing away from your home right now",
+  light: "Wind is light at a fire {miles} mi {dir}, so its direction can't be judged",
+  "too-close": "A fire {miles} mi {dir} is too close to judge by wind direction",
+  unknown: "Wind data is missing for a fire {miles} mi {dir}",
+};
+const WIND_ADVICE: Record<WindEffect, string> = {
+  toward: "Check official evacuation orders, and be ready to leave early.",
+  across: "This can change at any time. It doesn't mean your home is out of danger.",
+  away: "This can change at any time. It doesn't mean your home is out of danger.",
+  light: "Light wind can strengthen and change direction.",
+  "too-close": "Check official evacuation orders now.",
+  unknown: "Check official sources for this fire.",
+};
+const windHeadline = (f: WindFire, t: Translate) => t(WIND_HEADLINES[f.effect], { miles: f.miles < 1 ? "<1" : Math.round(f.miles), dir: t(compassPoint(f.bearing)) });
+const mph = (v: number | null, t: Translate) => (v == null ? t("Not available") : t("{n} mph", { n: Math.round(v) }));
+function windText(w: WindReading, t: Translate) {
+  if (w.speed == null) return t("Not available");
+  if (w.speed < LIGHT_WIND_MPH) return t("Light wind, {n} mph", { n: Math.round(w.speed) });
+  if (w.from == null) return t("{n} mph, direction not available", { n: Math.round(w.speed) });
+  return t("From the {dir} at {n} mph", { dir: t(compassPoint(w.from)), n: Math.round(w.speed) });
+}
+
+// Home is in the middle. The arrow points where the wind is going; the flame marks the fire.
+function WindCompass({ wind, fire, atFire }: { wind: WindReading; fire: WindFire | null; atFire: boolean }) {
+  const { t } = useI18n();
+  const from = wind.speed != null && wind.speed >= LIGHT_WIND_MPH ? wind.from : null;
+  const spot = (degrees: number, r: number) => [80 + r * Math.sin((degrees * Math.PI) / 180), 80 - r * Math.cos((degrees * Math.PI) / 180)];
+  const parts = [
+    from == null ? t("No wind direction to show.") : t(atFire ? "Arrow: wind at the fire is blowing toward the {dir}." : "Arrow: wind near home is blowing toward the {dir}.", { dir: t(compassPoint((from + 180) % 360)) }),
+    fire ? t("Flame: the fire is {dir} of home.", { dir: t(compassPoint(fire.bearing)) }) : "",
+  ].filter(Boolean).join(" ");
+  const flame = fire && spot(fire.bearing, 45);
+  return <figure className="wind-compass">
+    <svg viewBox="0 0 160 160" role="img" aria-label={parts}>
+      <circle className="wc-ring" cx="80" cy="80" r="60"/>
+      {["N", "E", "S", "W"].map((d, i) => { const [x, y] = spot(i * 90, 71); return <text key={d} x={x} y={y} textAnchor="middle" dominantBaseline="central">{t(d)}</text>; })}
+      {from != null && <g className="wc-arrow" transform={`rotate(${from} 80 80)`}><path d="M80 26V128"/><path d="m70 117 10 13 10-13"/></g>}
+      <circle className="wc-home" cx="80" cy="80" r="13"/>
+      <path className="wc-house" d="m73 80 7-6 7 6m-12-1v7h10v-7"/>
+      {flame && <g className="wc-flame" transform={`translate(${flame[0]} ${flame[1]})`}><circle r="14"/><path transform="translate(-9 -9.5) scale(.75)" d="M12 22c4 0 7-3 7-7 0-5-4-8-6-12-1 4-5 6-5 10-1-1-2-2-2-3-2 2-2 4-2 6 0 3 3 6 8 6Z"/></g>}
+    </svg>
+    <figcaption aria-hidden="true">{parts}</figcaption>
+  </figure>;
+}
+
+// Guests only: made-up inputs run through the same functions as the live card, to show what the
+// two sources say together. It never reaches the live card, the map, notifications, or alerts.
+const SAMPLE_FIRE = { miles: 12, bearing: 45 };
+const SAMPLE_WIND: WindReading = { speed: 18, from: 40, gusts: 29, humidity: 11 };
+function WindSample() {
+  const { t } = useI18n();
+  const id = useId();
+  const effect = windEffect({ fireBearing: SAMPLE_FIRE.bearing, miles: SAMPLE_FIRE.miles, approximate: false, speed: SAMPLE_WIND.speed, from: SAMPLE_WIND.from });
+  const fire: WindFire = { ...SAMPLE_FIRE, point: [0, 0], effect, wind: SAMPLE_WIND };
+  return <section className="wind-sample" aria-labelledby={id}>
+    <div className="wind-sample-tag"><span className="badge badge-blue">{t("SAMPLE")}</span><b id={id}>{t("Sample data, not a real fire")}</b></div>
+    <p>{t("When a fire is detected within your alert radius, ReadyCA combines two sources:")}</p>
+    <ul>
+      <li><Icon name="flame" size={16}/><span><b>NASA FIRMS</b> {t("Fire detected {miles} mi {dir} of home", { miles: fire.miles, dir: t(compassPoint(fire.bearing)) })}</span></li>
+      <li><Icon name="wind" size={16}/><span><b>Open-Meteo</b> {t("Wind at the fire")}: {windText(SAMPLE_WIND, t)}</span></li>
+    </ul>
+    <div className="wind-sample-out"><WindCompass wind={SAMPLE_WIND} fire={fire} atFire/><p><small>{t("Together (sample):")}</small><b>{windHeadline(fire, t)}</b></p></div>
+  </section>;
+}
+
+function WindCard() {
+  const user = useCurrentUser();
+  const { go } = useReadiness();
+  const w = useWindAtHome();
+  const { t } = useI18n();
+  let body: ReactNode;
+  if (w.state === "no-location") body = <><p className="live-note">{t("Set your location to see wind near home.")}</p><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button></>;
+  else if (w.state === "loading") body = <p className="live-note" role="status"><Icon name="clock" size={14}/> {t("Loading wind…")}</p>;
+  else if (w.state !== "ok") body = <p className="live-note" role="status"><Icon name="close" size={14}/> {t("Wind data couldn't be loaded.")} <a href="https://www.weather.gov/" target="_blank" rel="noreferrer">{t("Check the National Weather Service")}</a></p>;
+  else {
+    const f = w.headline;
+    const urgent = f?.effect === "toward" || f?.effect === "too-close";
+    // The headline is about the wind at the fire, so the arrow shows that wind when it's judged.
+    const atFire = !!f && (f.effect === "toward" || f.effect === "across" || f.effect === "away");
+    body = <>
+      <div className={`wind-head ${urgent ? "urgent" : ""}`}><Icon name={urgent ? "flame" : "wind"} size={20}/><div>
+        <b>{f ? windHeadline(f, t) : w.firesKnown ? t("No satellite fire detections within {radius} mi", { radius: w.radius }) : t("Fire data is unavailable right now")}</b>
+        <small>{t(f ? WIND_ADVICE[f.effect] : w.firesKnown ? "Satellites can miss small or new fires." : "Wind can't be compared with nearby fires. Check official sources.")}</small>
+      </div></div>
+      <div className="wind-now">
+        <WindCompass wind={atFire ? f.wind : w.home} fire={f} atFire={atFire}/>
+        <dl>
+          <div><dt>{t("Wind near home")}</dt><dd>{windText(w.home, t)}</dd></div>
+          <div><dt>{t("Gusts")}</dt><dd>{mph(w.home.gusts, t)}</dd></div>
+          <div><dt>{t("Humidity")}</dt><dd>{w.home.humidity == null ? t("Not available") : `${Math.round(w.home.humidity)}%`}</dd></div>
+          {f && <div><dt>{t("Wind at the fire")}</dt><dd>{windText(f.wind, t)}</dd></div>}
+        </dl>
+      </div>
+      {w.approximate && <p className="live-note"><Icon name="pin" size={14}/> {t("Distances are from the center of your city.")} <button type="button" className="text-button" onClick={() => go("Evacuation")}>{t("Pin your exact home")}</button></p>}
+    </>;
+  }
+  return <section className="card wind-card">
+    <div className="card-heading"><div><span className="kicker">{t("WIND")}</span><h2>{t("Wind near home")}</h2></div>{w.state === "ok" && <span className="updated">{t("Updated {when}", { when: timeAgo(w.retrievedAt, t) })}</span>}</div>
+    {body}
+    <p className="wind-caution"><Icon name="shield" size={15}/> <span>{t(WIND_CAUTION)}</span></p>
+    {/* Only when it's certain there's no real fire to show, so a sample never sits beside one. */}
+    {!user.signedIn && w.state === "ok" && w.firesKnown && !w.headline && <WindSample/>}
+    <p className="live-note">{t("Weather model estimate from Open-Meteo, not a weather station reading.")} <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">open-meteo.com</a></p>
+  </section>;
+}
+
+// ---- evacuation zone --------------------------------------------------------------
+
+type EvacZone = {
+  /** Home is known only to the city or county, too vague to say which zone it's in. */
+  approximate: boolean;
+  zone: (HomeZone & { typed: boolean }) | null;
+  lookup: "idle" | "loading" | "error" | "done";
+  status: ZoneStatus | null;
+  /** The latest status check failed. `status` may still hold the one before it. */
+  statusFailed: boolean;
+  offline: boolean;
+};
+
+// The household's zone (typed in, or looked up from the exact home pin) and any warning or
+// order listed for it. Checked again every few minutes while the app is open.
+function useEvacZone(): EvacZone {
+  // One failed request anywhere marks the app offline, so this never stops the checks below. It
+  // reruns them when the connection changes, and explains a check that failed.
+  const online = useOnline();
+  const { profile } = useHousehold();
+  const home = profile.evacuation.home;
+  const saved = profile.evacuation.zone;
+  const lat = home?.lat, lng = home?.lng;
+  const place = zonePlaceKey(home, profile.location);
+  const [found, setFound] = useState<{ place: string; zone: HomeZone | null; failed: boolean } | null>(null);
+  const [check, setCheck] = useState<{ key: string; status: ZoneStatus | null; failed: boolean } | null>(null);
+  useEffect(() => {
+    if (lat == null || lng == null) return;
+    let cancelled = false;
+    getHomeZone([lat, lng]).then((zone) => { if (!cancelled) setFound({ place, zone, failed: false }); }, () => { if (!cancelled) setFound((f) => f?.place === place && f.zone ? f : { place, zone: null, failed: true }); });
+    return () => { cancelled = true; };
+  }, [lat, lng, place, online]);
+  const looked = lat != null && found?.place === place ? found : null;
+  const typedId = saved?.place === place ? saved.id : null;
+  // Keep the looked-up full id when it's the same zone, because it links straight to its page.
+  const zone = typedId && zoneCode(typedId) !== zoneCode(looked?.zone?.id ?? "") ? { id: typedId, publisher: "", typed: true } : looked?.zone ? { ...looked.zone, typed: false } : null;
+  const id = zone?.id ?? null;
+  const key = lat != null || id ? `${place}|${id}` : "";
+  useEffect(() => {
+    if (!key) return;
+    let cancelled = false;
+    const run = () => getZoneStatus(lat != null && lng != null ? [lat, lng] : null, id).then(
+      (status) => { if (!cancelled) setCheck({ key, status, failed: false }); },
+      // Keep showing a known order if a later check fails.
+      () => { if (!cancelled) setCheck((c) => ({ key, status: c?.key === key ? c.status : null, failed: true })); },
+    );
+    void run();
+    const timer = window.setInterval(run, ZONE_CHECK_MS);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [key, online]);
+  const now = key && check?.key === key ? check : null;
+  return { approximate: !home, zone, lookup: lat == null ? "idle" : !looked ? "loading" : looked.failed ? "error" : "done", status: now?.status ?? null, statusFailed: now?.failed ?? false, offline: !online };
+}
+
+// Meanings are Cal OES's own definitions of each status, shortened.
+const ZONE_LEVELS: Record<ActiveZone["level"], { title: string; copy: string }> = {
+  order: { title: "Evacuation order for your zone, {zone}", copy: "Immediate threat to life. This is a lawful order to leave now." },
+  warning: { title: "Evacuation warning for your zone, {zone}", copy: "Potential threat to life or property. Anyone who needs more time, or has pets or livestock, should leave now." },
+  shelter: { title: "Shelter in place for your zone, {zone}", copy: "Go indoors, lock doors and windows, and wait for official instructions." },
+  other: { title: "Official notice for your zone, {zone}: {status}", copy: "Read the official details for this zone." },
+};
+const zoneTitle = (z: ActiveZone, t: Translate) => t(ZONE_LEVELS[z.level].title, { zone: z.code, status: t(z.status) });
+const zoneAlerts = (z: EvacZone) => (z.status?.active ?? []).filter((a) => a.level !== "other");
+/** Old records stay in the statewide list for years; say so instead of hiding them. */
+const isOldRecord = (z: ActiveZone) => !!z.updated && Date.now() - Date.parse(z.updated) > 30 * 86_400_000;
+
+function EvacZoneCard({ go }: { go?: (n: string) => void }) {
+  const { profile, update } = useHousehold();
+  const z = useEvacZone();
+  const { readOnly } = useOffline();
+  const { t } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [invalid, setInvalid] = useState(false);
+  const inputId = useId();
+  const setZone = (zone: HouseholdProfile["evacuation"]["zone"]) => { update((p) => withEvacuation(p, (e) => ({ ...e, zone }))); setEditing(false); setText(""); setInvalid(false); };
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = parseZone(text);
+    if (id) setZone({ id, place: zonePlaceKey(profile.evacuation.home, profile.location) }); else setInvalid(true);
+  };
+  const active = z.status?.active ?? [];
+  const code = z.zone ? zoneCode(z.zone.id) : "";
+  const canCheck = !z.approximate || !!z.zone;
+  const showForm = !readOnly && (editing || (!z.zone && z.lookup !== "loading"));
+  return <section className="card zone-card no-print">
+    <div className="card-heading"><div><span className="kicker">{t("YOUR EVACUATION ZONE")}</span><h2>{z.zone ? <>{t("Zone")} <span translate="no">{code}</span></> : t(z.lookup === "loading" ? "Finding your zone…" : "Find your evacuation zone")}</h2></div>{z.status && <span className="updated">{t("Checked {when}", { when: timeAgo(z.status.checkedAt, t) })}</span>}</div>
+    {z.zone ? <p className="live-note"><Icon name="pin" size={14}/> {z.zone.typed ? t("You entered this zone.") : t("Matched to your home pin using boundaries published by {publisher}. Zones can be redrawn, so confirm it on Genasys Protect.", { publisher: z.zone.publisher })}</p>
+      : z.offline && z.lookup === "error" ? <p className="zone-copy" role="status"><Icon name="close" size={15}/> <span><b>{t("Unavailable offline.")}</b> {t("ReadyCA looks for your zone when you reconnect.")}</span></p>
+      : z.lookup === "loading" ? <p className="live-note" role="status"><Icon name="clock" size={14}/> {t("Checking published zone boundaries…")}</p>
+      : <p className="zone-copy">{t(z.lookup === "error" ? "Zone boundaries couldn't be loaded. Look up your address on Genasys Protect, then enter your zone here."
+        : z.lookup === "done" ? "We don't have published zone boundaries for your address. Look it up on Genasys Protect or your county's website, then enter your zone here."
+        : "Officials order evacuations by zone. Pin your exact home so ReadyCA can look for your zone, or enter it if you know it.")}</p>}
+    {active.map((a) => <div className={`zone-alert ${a.level}`} key={`${a.code}-${a.status}`}>
+      <Icon name={a.level === "other" ? "help" : "bell"} size={20}/>
+      <div><b>{zoneTitle(a, t)}</b><p>{t(ZONE_LEVELS[a.level].copy)}</p>
+        <small>{a.reason && <>{t("Reason given:")} {a.reason.length > 240 ? `${a.reason.slice(0, 240)}…` : a.reason.replace(/\.?$/, ".")} </>}{a.county && `${t("{county} County", { county: a.county })}. `}{a.updated && t("Record dated {date}.", { date: new Date(a.updated).toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" }) })}{isOldRecord(a) && ` ${t("This is an old record. Confirm on the official page whether it still applies.")}`}</small></div>
+    </div>)}
+    {canCheck && (z.offline && z.statusFailed ? <p className="zone-copy" role="status"><Icon name="close" size={15}/> <span><b>{t("Warnings and orders can't be checked while you're offline.")}</b> {t("There may be one for your zone. Listen to local radio and officials. If you feel unsafe, leave without waiting for an order.")}</span></p>
+      : z.statusFailed ? <p className="zone-copy" role="status"><Icon name="close" size={15}/> <span><b>{t(z.status ? "The latest check for warnings and orders failed." : "Warnings and orders couldn't be checked.")}</b> {t("There may be one for your zone. Check the official page.")}</span></p>
+      : !z.status ? <p className="live-note" role="status"><Icon name="clock" size={14}/> {t("Checking for warnings and orders…")}</p>
+      : !active.length && <p className="zone-copy"><Icon name="help" size={15}/> <span><b>{t("No warning or order is listed for your zone in the statewide feed.")}</b> {t("The feed can lag or miss a zone. If you feel unsafe, leave without waiting for an order.")}</span></p>)}
+    <div className="zone-actions">
+      <a className="btn btn-primary" href={zoneUrl(z.zone?.id ?? null)} target="_blank" rel="noreferrer"><Icon name="external" size={16}/><span>{t(z.zone && zoneUrl(z.zone.id) !== zoneUrl(null) ? "See your zone's live status" : "Search Genasys Protect")}</span></a>
+      {z.approximate && go && <Button variant="secondary" icon="pin" onClick={() => go("Evacuation")}>{t("Pin your exact home")}</Button>}
+      {z.zone && !editing && !readOnly && <button type="button" className="text-button" onClick={() => setEditing(true)}>{t("Change zone")}</button>}
+      {z.zone?.typed && !readOnly && <button type="button" className="text-button" onClick={() => setZone(null)}>{t("Remove the zone I entered")}</button>}
+    </div>
+    {showForm && <form className="zone-form" onSubmit={save}>
+      <label htmlFor={inputId}>{t("Zone code or Genasys link")}</label>
+      <div className="place-search-form"><input id={inputId} value={text} maxLength={200} autoComplete="off" placeholder="SDC-0189" aria-invalid={invalid} aria-describedby={invalid ? `${inputId}-error` : undefined} onChange={(e) => { setText(e.target.value); setInvalid(false); }}/><button className="btn btn-secondary" disabled={!text.trim()}>{t("Save zone")}</button></div>
+      {invalid && <p className="place-search-error" id={`${inputId}-error`} role="alert">{t("That doesn't look like a zone code. Codes look like SDC-0189.")}</p>}
+    </form>}
+    <p className="live-note">{t("Status comes from Cal OES's statewide list. Counties and Genasys Protect are the official word.")}{z.status?.feedChanged && ` ${t("The list last changed {when}.", { when: timeAgo(z.status.feedChanged, t) })}`} {t("ReadyCA can only alert you while it's open.")} <a href="https://calalerts.org/" target="_blank" rel="noreferrer">{t("Sign up for county alerts")}</a></p>
+  </section>;
+}
+
+// Shown on every page while the household's zone has a warning or order.
+function ZoneBanner({ go }: { go: (n: string) => void }) {
+  const { profile } = useHousehold();
+  const z = useEvacZone();
+  const { t } = useI18n();
+  const top = profile.preferences.zoneAlerts ? zoneAlerts(z)[0] : undefined;
+  if (!top) return null;
+  return <div className={`zone-alert zone-banner ${top.level} no-print`} role="alert"><Icon name="bell" size={20}/><div><b>{zoneTitle(top, t)}</b><p>{t(ZONE_LEVELS[top.level].copy)} {isOldRecord(top) && t("This is an old record. Confirm on the official page whether it still applies.")}</p></div>
+    <div className="zone-actions"><a className="btn btn-primary" href={zoneUrl(z.zone?.id ?? null)} target="_blank" rel="noreferrer"><span>{t("Official status")}</span></a><button type="button" className="text-button" onClick={() => go("Evacuation")}>{t("Open my evacuation plan")}</button></div>
+  </div>;
+}
+
 // Keeps profile.alertPoint in step with the home location while any caregiver wants fire
 // alerts, and clears it when none do. The server's scheduled check measures from this point.
 function AlertPointSync() {
@@ -705,16 +1189,23 @@ function AlertPointSync() {
 }
 
 // Live NASA FIRMS detections for California, shared between the dashboard, planner, and report.
+// Offline, nothing loads and error is OFFLINE: earlier results are never shown as current.
 function useFires() {
+  // Tries whenever the browser has a connection, even if another request just failed; only the
+  // wording of a failure depends on whether the app thinks it's offline.
+  const appOnline = useOnline();
+  const online = useBrowserOnline();
   const [state, setState] = useState<{ fires: FireDetection[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ fires: [], retrievedAt: null, error: null, loading: true });
   useEffect(() => {
+    if (!online) { setState({ fires: [], retrievedAt: null, error: OFFLINE, loading: false }); return; }
+    setState((s) => (s.error === OFFLINE ? { ...s, error: null, loading: true } : s));
     let cancelled = false;
     getCaliforniaFires().then(
       (r) => { if (!cancelled) setState({ fires: r.detections, retrievedAt: r.retrievedAt, error: null, loading: false }); },
-      (e: unknown) => { if (!cancelled) setState({ fires: [], retrievedAt: null, error: e instanceof Error ? e.message : "Fire data is unavailable.", loading: false }); },
+      (e: unknown) => { if (!cancelled) setState({ fires: [], retrievedAt: null, error: !isOnline() ? OFFLINE : e instanceof Error ? e.message : "Fire data is unavailable.", loading: false }); },
     );
     return () => { cancelled = true; };
-  }, []);
+  }, [online, appOnline]);
   return state;
 }
 
@@ -737,13 +1228,15 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
       setError(err instanceof Error ? err.message : "Address search failed.");
     } finally { setBusy(false); }
   };
+  const online = useOnline();
   const choose = (p: MapPlace) => { onChange(p); setResults(null); setQuery(""); };
   return <div className="place-search">
     <div className="place-search-head"><label htmlFor={id}>{label}</label><span className={place ? "place-current" : "place-current unset"} title={place?.label}>{place ? place.label : "Not set"}</span></div>
     <form onSubmit={submit} className="place-search-form">
       <input id={id} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={hint} autoComplete="off"/>
-      <button className="btn btn-secondary" disabled={busy || !query.trim()}>{busy ? "Searching…" : "Search"}</button>
+      <button className="btn btn-secondary" disabled={busy || !query.trim() || !online}>{busy ? "Searching…" : "Search"}</button>
     </form>
+    {!online && <p className="offline-hint">Address search needs an internet connection.</p>}
     <div className="place-search-actions">
       <button type="button" className={`text-button ${picking ? "is-active" : ""}`} onClick={onPickOnMap} aria-pressed={picking}><Icon name="pin" size={14}/> {picking ? "Cancel map pick" : "Pick on map"}</button>
       {children}
@@ -757,7 +1250,7 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
 // and detections are up to 24 hours old, so this is a reason to check official sources,
 // not a statement that a road is open or closed.
 function RouteFireCheck({ route, fires, firesError }: { route: Route; fires: FireDetection[]; firesError: string | null }) {
-  if (firesError) return <div className="route-check unknown"><Icon name="help"/><span>Fire detections are unavailable, so this route couldn't be checked.</span></div>;
+  if (firesError) return <div className="route-check unknown"><Icon name="help"/><span>{firesError === OFFLINE ? "Fire detections are unavailable offline, so this route couldn't be checked against them." : "Fire detections are unavailable, so this route couldn't be checked."}</span></div>;
   const nearest = nearestFireToLine(route.coords, fires);
   if (!nearest) return <div className="route-check clear"><Icon name="shield"/><span><b>No satellite fire detections</b> in California in the last 24 hours.</span></div>;
   const miles = nearest.miles < 10 ? nearest.miles.toFixed(1) : Math.round(nearest.miles).toLocaleString();
@@ -786,7 +1279,7 @@ function DirectionsList({ title, route, tone }: { title: string; route: Route | 
 // Print-only sketch of the routes for the route sheet. Interactive Leaflet maps don't print
 // reliably (browsers don't redraw tiles or the view for the paper size), so the sheet draws
 // the saved lines itself: primary solid, backup dashed, home/destination markers, scale bar.
-function RouteDiagram({ routes, home, destination }: { routes: RoutePlan; home: MapPlace; destination: MapPlace }) {
+function RouteDiagram({ routes, home, destination, screen = false }: { routes: RoutePlan; home: MapPlace; destination: MapPlace; screen?: boolean }) {
   const lines = [routes.primary.coords, routes.backup?.coords ?? []];
   const all = [...lines.flat(), [home.lat, home.lng] as [number, number], [destination.lat, destination.lng] as [number, number]];
   const lats = all.map((p) => p[0]), lngs = all.map((p) => p[1]);
@@ -802,8 +1295,9 @@ function RouteDiagram({ routes, home, destination }: { routes: RoutePlan; home: 
   const milesPerPx = 69.05 / scale, target = (W / 5) * milesPerPx;
   const barMiles = [0.5, 1, 2, 5, 10, 20, 50].find((m) => m >= target * 0.6) ?? 50;
   const [hx, hy] = xy([home.lat, home.lng]), [dx, dy] = xy([destination.lat, destination.lng]);
-  return <figure className="route-diagram print-only">
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Route diagram">
+  // `screen`: shown in place of the map when offline (the print copy stays separate).
+  return <figure className={`route-diagram ${screen ? "on-screen no-print" : "print-only"}`}>
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Route diagram from ${home.label} to ${destination.label}: primary route${routes.backup ? " solid, backup route dashed" : ""}. Turn-by-turn directions are below.`}>
       <rect x="0" y="0" width={W} height={H} rx="10" className="rd-bg"/>
       {routes.backup && <polyline points={path(routes.backup.coords)} className="rd-backup"/>}
       <polyline points={path(routes.primary.coords)} className="rd-primary"/>
@@ -818,8 +1312,12 @@ function RouteDiagram({ routes, home, destination }: { routes: RoutePlan; home: 
 
 function Evacuation({ onSignIn }: { onSignIn: () => void }) {
   const { profile, update, saveState } = useHousehold();
+  const { readOnly } = useOffline();
+  const online = useOnline();
   const { home, plans } = profile.evacuation;
-  const plan = activeEvacPlan(profile.evacuation);
+  // Read-only (the offline device copy), choosing a plan to view doesn't change the plan itself.
+  const [viewPlanId, setViewPlanId] = useState<string | null>(null);
+  const plan = (readOnly && plans.find((p) => p.id === viewPlanId)) || activeEvacPlan(profile.evacuation);
   const destination = plan?.destination ?? null;
   const cityCenter = useHomePlace(profile, true); // where to center the map before a home is set
   const { fires, error: firesError, retrievedAt } = useFires();
@@ -853,6 +1351,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
   useEffect(() => {
     setPlanError(null);
     if (!home || !destination || !tripKey || (savedRoutes && !refresh)) { setPlanning(false); return; }
+    if (!online) { setPlanning(false); setRefresh(0); setPlanError("Route planning needs an internet connection. Saved routes and directions still work offline."); return; }
     if (!refresh && live?.key === tripKey) return; // already have routes for this exact trip
     const controller = new AbortController();
     setPlanning(true);
@@ -868,7 +1367,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     ).finally(() => { if (!controller.signal.aborted) setPlanning(false); });
     return () => controller.abort();
     // savedRoutes is read only to decide whether to fetch; tripKey/refresh capture the inputs.
-  }, [tripKey, refresh, !!savedRoutes]);
+  }, [tripKey, refresh, !!savedRoutes, online]);
 
   // ---- changes to the household's plans ----
   const updatePlan = (id: string, change: (p: EvacPlan) => EvacPlan) => update((p) => withEvacuation(p, (e) => ({ ...e, plans: e.plans.map((x) => (x.id === id ? change(x) : x)) })));
@@ -917,7 +1416,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     update((p) => withEvacuation(p, (e) => ({ ...e, plans: [...e.plans, created], activePlanId: created.id })));
     setActive("primary");
   };
-  const selectPlan = (id: string) => { update((p) => ({ ...p, evacuation: { ...p.evacuation, activePlanId: id } })); setActive("primary"); setPickMode(null); };
+  const selectPlan = (id: string) => { if (readOnly) { setViewPlanId(id); setActive("primary"); return; } update((p) => ({ ...p, evacuation: { ...p.evacuation, activePlanId: id } })); setActive("primary"); setPickMode(null); };
   const deletePlan = () => {
     if (!plan || !window.confirm(`Delete "${plan.name}"? Its saved routes will be removed.`)) return;
     update((p) => withEvacuation(p, (e) => { const rest = e.plans.filter((x) => x.id !== plan.id); return { ...e, plans: rest, activePlanId: rest[0]?.id ?? null }; }));
@@ -938,11 +1437,17 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
 
   return <div className="evac-page"><PageTitle kicker="HOUSEHOLD PLAN" title="Your Evacuation Plan" copy="Save a few destinations in different directions, each with a primary and backup route. Routes are checked against live fire detections."/>
 
-    {saveState === "local" && <div className="save-status local no-print"><Icon name="help" size={15}/><span>You're exploring a sample household. Plans you save here last until you leave this page.</span><Button variant="secondary" onClick={onSignIn}>Sign in to keep your plans</Button></div>}
+    {saveState === "local" && <div className="save-status local no-print"><Icon name="help" size={15}/><span>You're exploring a sample household. Plans you save here last until you close this tab.</span><Button variant="secondary" onClick={onSignIn}>Sign in to keep your plans</Button></div>}
 
     <CheckInCard onSignIn={onSignIn}/>
 
-    <section className="card evac-setup no-print">
+    <EvacZoneCard/>
+
+    {readOnly ? <section className="card evac-setup evac-readonly">
+      <div><span className="setting-label">{"Home (start)"}</span><b>{home?.label ?? "Not set"}</b></div>
+      <div><span className="setting-label">{"Household meeting point"}</span><b>{profile.meetingPoint || "Not set"}</b></div>
+    </section>
+    : <section className="card evac-setup no-print">
       <PlaceSearch label="Home (start)" hint="Street address, city, or ZIP" place={home} onChange={(p) => setPlace("home", p)} picking={pickMode === "home"} onPickOnMap={() => setPickMode(pickMode === "home" ? null : "home")}>
         <button type="button" className="text-button" onClick={useMyLocation} disabled={locating}><Icon name="route" size={14}/> {locating ? "Locating…" : "Use my location"}</button>
       </PlaceSearch>
@@ -952,17 +1457,17 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
         <small>Somewhere nearby and easy to reach on foot, in case you get separated before leaving.</small>
       </form>
       {locateError && <p className="place-search-error" role="alert">{locateError}</p>}
-    </section>
+    </section>}
 
     <div className="plan-bar no-print" role="tablist" aria-label="Evacuation plans">
       {plans.map((x) => <button key={x.id} role="tab" aria-selected={x.id === plan?.id} className={`plan-chip ${x.id === plan?.id ? "active" : ""}`} onClick={() => selectPlan(x.id)}>
         <span className={`plan-dot ${x.savedAt ? "saved" : ""}`} aria-hidden="true"/>
         <span className="plan-chip-text"><b translate="no">{x.name}</b><small>{x.destination ? shortPlace(x.destination) : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
       </button>)}
-      {plans.length < MAX_EVAC_PLANS && <button className="plan-chip plan-add" onClick={addPlan}><Icon name="pin" size={15}/><span className="plan-chip-text"><b>Add destination</b><small>{plans.length ? "Plan for another direction" : "Start your first plan"}</small></span></button>}
+      {!readOnly && plans.length < MAX_EVAC_PLANS && <button className="plan-chip plan-add" onClick={addPlan}><Icon name="pin" size={15}/><span className="plan-chip-text"><b>Add destination</b><small>{plans.length ? "Plan for another direction" : "Start your first plan"}</small></span></button>}
     </div>
 
-    {plan && <section className="card plan-editor no-print">
+    {plan && !readOnly && <section className="card plan-editor no-print">
       <div className="plan-name">
         <label htmlFor="plan-name">Plan name</label>
         <input id="plan-name" value={planName} maxLength={40} onChange={(e) => setPlanName(e.target.value)} onBlur={renamePlan} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}/>
@@ -986,7 +1491,10 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
 
     <div className="map-layout">
       <section className="card route-map">
-        <MapBoundary className="evac-map-frame"><EvacuationMap home={home} destination={destination} plan={routes} active={active} fires={fires} pickMode={pickMode} onPick={placePoint} fallbackCenter={fallbackCenter}/></MapBoundary>
+        {online ? <MapBoundary className="evac-map-frame"><EvacuationMap home={home} destination={destination} plan={routes} active={active} fires={fires} pickMode={pickMode} onPick={placePoint} fallbackCenter={fallbackCenter}/></MapBoundary>
+          // Offline the map tiles can't load: draw the saved routes instead.
+          : routes && home && destination ? <RouteDiagram routes={routes} home={home} destination={destination} screen/>
+          : <div className="evac-map-offline"><b>The map is unavailable offline.</b><span>{plan?.savedAt ? "" : "This plan has no saved routes on this device."}</span></div>}
         {planning && <div className="evac-status" role="status">{refresh ? "Recalculating routes…" : "Planning routes…"}</div>}
         <div className="map-disclaimer"><Icon name="shield"/> Routes come from OpenStreetMap road data and don't know about closures or traffic. Always follow official evacuation orders and directions from local authorities.</div>
       </section>
@@ -1021,10 +1529,11 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
           <Info label="Evacuating" value={`${plural(1+profile.members.length,"person")} · ${plural(profile.pets.length,"pet")}`}/>
           <div className="button-stack no-print">
             {plan.savedAt
-              ? <div className="saved-row"><span><Icon name="check" size={15}/> Saved {formatSavedAt(plan.savedAt)}{showingSaved ? "" : " · updated"}</span><button type="button" className="text-button" onClick={unsavePlan}>Unsave</button></div>
-              : <Button onClick={savePlan}>Save this plan</Button>}
-            <a className="btn btn-secondary" href={directionsUrl(home, destination, route.via)} target="_blank" rel="noreferrer"><Icon name="external" size={16}/><span>Practice in Google Maps</span></a>
-            {plan.savedAt && <button type="button" className="text-button recalc" onClick={() => setRefresh((n) => n + 1)} disabled={planning}>{planning ? "Recalculating…" : "Recalculate saved routes"}</button>}
+              ? <div className="saved-row"><span><Icon name="check" size={15}/> Saved {formatSavedAt(plan.savedAt)}{showingSaved ? "" : " · updated"}</span>{!readOnly && <button type="button" className="text-button" onClick={unsavePlan}>Unsave</button>}</div>
+              : readOnly ? <div className="saved-row"><span>Not saved</span></div> : <Button onClick={savePlan}>Save this plan</Button>}
+            {online ? <a className="btn btn-secondary" href={directionsUrl(home, destination, route.via)} target="_blank" rel="noreferrer"><Icon name="external" size={16}/><span>Practice in Google Maps</span></a>
+              : <p className="offline-hint"><Icon name="external" size={14}/> Google Maps needs an internet connection. Use the directions below.</p>}
+            {plan.savedAt && !readOnly && online && <button type="button" className="text-button recalc" onClick={() => setRefresh((n) => n + 1)} disabled={planning}>{planning ? "Recalculating…" : "Recalculate saved routes"}</button>}
           </div>
           {planError && <p className="place-search-error" role="alert">{planError}</p>}
           <p className="evac-fires-time">{savedCount ? `${plural(savedCount, "plan")} saved. ` : ""}{retrievedAt ? `Fire detections from NASA FIRMS, retrieved ${timeAgo(retrievedAt)}.` : ""}</p>
@@ -1067,12 +1576,13 @@ function LocalOverview({ go }: { go:(n:string)=>void }) {
   const { t, tn } = useI18n();
   const durationMin = savedPlan?.primary ? Math.max(1, savedPlan.primary.minutes) : 0;
   return <section className="card local-card">
-    <div className="card-heading"><div><span className="kicker">{t("AROUND YOUR LOCATION")}</span><h2>{t("Local wildfire overview")}</h2></div><span className="updated">{retrievedAt ? t("Updated {ago}", { ago: timeAgo(retrievedAt, t) }) : t(loading ? "Loading…" : "Not available")}</span></div>
-    {home.place
+    <div className="card-heading"><div><span className="kicker">{t("AROUND YOUR LOCATION")}</span><h2>{t("Local wildfire overview")}</h2></div><span className="updated">{retrievedAt ? t("Updated {ago}", { ago: timeAgo(retrievedAt, t) }) : t(error === OFFLINE ? "Unavailable offline" : loading ? "Loading…" : "Not available")}</span></div>
+    {error === OFFLINE ? <div className="local-map local-map-empty"><b>{t("Map and live fire detections are unavailable offline.")}</b>{savedPlan && <Button variant="secondary" icon="route" onClick={() => go("Evacuation")}>Open saved routes</Button>}</div>
+    : home.place
       ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={savedPlan?.destination ?? null} route={savedPlan?.primary ?? null} fires={fires} radiusMiles={NEARBY_MILES}/></MapBoundary>
       : <div className="local-map local-map-empty">{home.loading ? t("Finding your location…") : <><b>{t("Set your location to see nearby fires")}</b><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>Set location</Button></>}</div>}
     <div className="map-stats">
-      <div><span>{t("Nearest fire detection")}</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? t("Unavailable") : pending || !at ? "—" : nearest ? t("{miles} mi {dir}", { miles: Math.round(nearest.miles), dir: t(directionTo(at, [nearest.f.latitude, nearest.f.longitude])) }) : t("None in CA")}</b>{nearest?.f.nearest && <small>{t("near {place}", { place: nearest.f.nearest.name })}</small>}</div>
+      <div><span>{t("Nearest fire detection")}</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? t(error === OFFLINE ? "Unavailable offline" : "Unavailable") : pending || !at ? "—" : nearest ? t("{miles} mi {dir}", { miles: Math.round(nearest.miles), dir: t(directionTo(at, [nearest.f.latitude, nearest.f.longitude])) }) : t("None in CA")}</b>{nearest?.f.nearest && <small>{t("near {place}", { place: nearest.f.nearest.name })}</small>}</div>
       <div><span>{t("Within {n} miles", { n: NEARBY_MILES })}</span><b className={!at || error || pending ? "" : nearby ? "warn-text" : "safe-text"}>{error || pending || !at ? "—" : nearby ? tn(nearby, "{n} detection", "{n} detections") : t("None")}</b><small>{t("last 24 hours")}</small></div>
       <div><span>{t("Evacuation route")}</span>{savedPlan?.primary ? <><b>{savedPlan.primary.miles} {t("mi")} · {durationMin < 60 ? t("{n} min", { n: durationMin }) : durationMin % 60 ? t("{h} hr {m} min", { h: Math.floor(durationMin / 60), m: durationMin % 60 }) : t("{n} hr", { n: durationMin / 60 })}</b><small>{t("to {place}", { place: shortPlace(savedPlan.destination) })}{savedPlans.length > 1 ? ` · ${t("+{n} more", { n: savedPlans.length - 1 })}` : ""}</small></> : <><b>{t("Not saved")}</b><small><button className="link-button" onClick={() => go("Evacuation")}>{t("Plan your route")}</button></small></>}</div>
     </div>
@@ -1131,15 +1641,20 @@ function VehicleForm({initial,onSave,onCancel,submitLabel="Save"}:{initial?:Vehi
   const [name,setName]=useState(initial?.name??"");
   const [seats,setSeats]=useState(String(initial?.seats??5));
   const [power,setPower]=useState<Vehicle["power"]>(initial?.power??"Fuel");
+  // Asked, not assumed: a new vehicle used to count as full, which checked off "Keep vehicles at
+  // least half full" for every new account.
+  const [level,setLevel]=useState(initial?String(initial.level):"");
+  const levels=[[100,"Full"],[75,"About ¾"],[50,"About half"],[25,"About ¼"],[10,"Nearly empty"]] as const;
   const submit=()=>{
-    if(!tidy(name))return;
-    onSave({id:initial?.id??newId(),name:tidy(name),seats:Math.min(Math.max(Number(seats)||1,1),15),power,level:initial?.level??100});
-    if(!initial){setName("");setSeats("5");setPower("Fuel")}
+    if(!tidy(name)||level==="")return;
+    onSave({id:initial?.id??newId(),name:tidy(name),seats:Math.min(Math.max(Number(seats)||1,1),15),power,level:Number(level)});
+    if(!initial){setName("");setSeats("5");setPower("Fuel");setLevel("")}
   };
   return <form className="hh-form" onSubmit={e=>{e.preventDefault();submit()}}>
     <label>Vehicle<input value={name} required maxLength={40} placeholder="e.g. Toyota Sienna" onChange={e=>setName(e.target.value)}/></label>
     <label>Seats<select value={seats} onChange={e=>setSeats(e.target.value)}>{[2,4,5,6,7,8,9,12,15].map(n=><option key={n}>{n}</option>)}</select></label>
     <label>Power<select value={power} onChange={e=>setPower(e.target.value as Vehicle["power"])}>{VEHICLE_POWER.map(p=><option key={p}>{p}</option>)}</select></label>
+    <label>{power==="Electric"?"Charge right now":"Fuel right now"}<select value={level} required onChange={e=>setLevel(e.target.value)}><option value="" disabled>Choose…</option>{initial&&!levels.some(([v])=>v===initial.level)&&<option value={initial.level}>{initial.level}%</option>}{levels.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
     <FormActions onCancel={onCancel} submitLabel={submitLabel}/>
   </form>;
 }
@@ -1347,7 +1862,9 @@ function CommunicationModule() {
 
 function SaveStatus({onSignIn}:{onSignIn:()=>void}) {
   const { saveState, saveError } = useHousehold();
-  if(saveState==="local")return <div className="save-status local"><Icon name="help" size={15}/><span>You're exploring a sample household. Changes aren't saved.</span><Button variant="secondary" onClick={onSignIn}>Sign in to save</Button></div>;
+  if(saveState==="readonly")return <div className="save-status offline" role="status"><Icon name="shield" size={15}/><span>You're offline. Reconnect to make changes.</span></div>;
+  if(saveState==="offline")return <div className="save-status offline" role="status"><Icon name="clock" size={15}/><span>Not saved yet: you're offline. ReadyCA saves your changes when you reconnect.</span></div>;
+  if(saveState==="local")return <div className="save-status local"><Icon name="help" size={15}/><span>You're exploring a sample household. Changes last until you close this tab.</span><Button variant="secondary" onClick={onSignIn}>Sign in to save</Button></div>;
   if(saveState==="error")return <div className="save-status error" role="alert"><Icon name="close" size={15}/><span>{saveError?.startsWith("Couldn't")?saveError:`Couldn't save your household${saveError?` (${saveError})`:""}. Your latest changes may be lost.`}</span></div>;
   return <div className={`save-status ${saveState}`} aria-live="polite"><Icon name={saveState==="saving"?"clock":"check"} size={15}/><span>{saveState==="saving"?"Saving…":"All changes saved to your account"}</span></div>;
 }
@@ -2062,7 +2579,7 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
               <h3><Icon name="check" size={16}/> Before you leave</h3>
               <ul className="report-checklist">{beforeYouLeave.map((t) => <li key={t}>{t}</li>)}</ul>
             </div>
-            <div className="report-box report-box-wide">
+            <div className="report-box report-box-wide" id="where-supplies">
               <h3><Icon name="box" size={16}/> Where supplies are</h3>
               {byLocation.size ? <ul className="report-list">{[...byLocation].map(([where, items]) => <li key={where}><b>{where}</b><span>{items.join(", ")}</span></li>)}</ul> : <p className="report-missing">No supplies recorded yet.</p>}
               {missingSupplies.length > 0 && <p className="report-missing">Still missing: {missingSupplies.join(", ")}.</p>}
@@ -2096,7 +2613,7 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
             </div>
             <div className="report-box">
               <h3><Icon name="flame" size={16}/> Right now</h3>
-              {firesError ? <p className="report-missing">Live fire detections are unavailable.</p>
+              {firesError ? <p className="report-missing">{firesError === OFFLINE ? "Live fire detections: unavailable offline." : "Live fire detections are unavailable."}</p>
                 : !retrievedAt || !at ? <p className="report-note">Loading live detections…</p>
                 : <>
                   <p className="report-big">{nearbyCount ? `${plural(nearbyCount, "fire detection")} within ${NEARBY_MILES} miles` : `No fire detections within ${NEARBY_MILES} miles`}</p>
@@ -2137,7 +2654,7 @@ const CATEGORY_ICON: Record<TaskCategory, IconName> = { Evacuation: "route", Com
 // What a task's button does: go where the task is done, open the official site that does
 // it, or check it off. Automatic tasks can't be checked off by hand; they complete when the
 // household profile shows the work is done.
-function TaskAction({ task, compact = false }: { task: TaskState; compact?: boolean }) {
+function TaskAction({ task, compact = false, onDone }: { task: TaskState; compact?: boolean; onDone?: (id: string) => void }) {
   const { setTaskDone, go } = useReadiness();
   const { t } = useI18n();
   if (task.done) {
@@ -2149,7 +2666,7 @@ function TaskAction({ task, compact = false }: { task: TaskState; compact?: bool
     {task.link && <a className="btn btn-secondary" href={task.link.href} target="_blank" rel="noreferrer"><span>{t(task.link.label)}</span><Icon name="external" size={14}/></a>}
     {task.auto
       ? task.page && <Button variant="secondary" onClick={() => go(task.page!)}>{label} <Icon name="arrow"/></Button>
-      : <>{task.page && !compact && <Button variant="ghost" onClick={() => go(task.page!)}>{label}</Button>}<Button onClick={() => setTaskDone(task.id, true)}><Icon name="check" size={15}/> Mark done</Button></>}
+      : <>{task.page && !compact && <Button variant="ghost" onClick={() => go(task.page!)}>{label}</Button>}<Button onClick={() => { setTaskDone(task.id, true); onDone?.(task.id); }}><Icon name="check" size={15}/> Mark done</Button></>}
   </div>;
 }
 
@@ -2195,7 +2712,7 @@ function useLocalFireStatus() {
   const home = useHomePlace(profile);
   const { fires, error, loading, retrievedAt } = useFires();
   const radius = profile.preferences.fireRadiusMiles;
-  if (error) return { state: "error" as const, radius };
+  if (error) return { state: "error" as const, radius, offline: error === OFFLINE };
   if (loading || !home.place) return { state: home.place || home.loading || loading ? "loading" as const : "no-location" as const, radius };
   const at: [number, number] = [home.place.lat, home.place.lng];
   const ranked = fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((a, b) => a.miles - b.miles);
@@ -2220,7 +2737,7 @@ function LocalStatusBadge({ onClick }: { onClick: () => void }) {
 
 // ---- notifications ------------------------------------------------------------
 
-type Notice = { id: string; tone: "critical" | "action" | "info"; icon: IconName; title: string; copy: string; page?: string };
+type Notice = { id: string; tone: "critical" | "action" | "info"; icon: IconName; title: string; copy: string; page?: string; /** Replaces the tone's usual heading. */ label?: string };
 
 // Read state is kept per account on this device, so the bell only shows what's new.
 const readStore = {
@@ -2241,9 +2758,13 @@ function useNotices(): Notice[] {
   const fire = useLocalFireStatus();
   const season = useSeasonCountdown();
   const { incidents } = useIncidents();
+  const wind = useWindAtHome();
+  const zone = useEvacZone();
   const { t, tn } = useI18n();
   const prefs = profile.preferences;
   const out: Notice[] = [];
+  // One per zone, status, and county update, so a new order is unread even after a warning was read.
+  if (prefs.zoneAlerts) for (const z of zoneAlerts(zone)) out.push({ id: `zone-${z.code}-${z.level}-${z.updated ?? ""}`, tone: "critical", icon: "bell", page: "Evacuation", label: "EVACUATION ZONE", title: zoneTitle(z, t), copy: `${t(ZONE_LEVELS[z.level].copy)} ${t(isOldRecord(z) ? "This is an old record. Confirm on the official page whether it still applies." : "Check the official page for details.")}` });
   const home = "at" in fire ? fire.at : null;
   if (prefs.fireAlerts && home) {
     const close = incidents.map((i) => ({ i, miles: milesBetween(home, [i.lat, i.lng]) })).filter((x) => x.miles <= fire.radius).sort((a, b) => a.miles - b.miles)[0];
@@ -2251,7 +2772,9 @@ function useNotices(): Notice[] {
   }
   if (prefs.fireAlerts && (fire.state === "near" || fire.state === "watch")) {
     const near = fire.nearest!.f.nearest ? t(" near {place}", { place: fire.nearest!.f.nearest.name }) : "";
-    out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: t(fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area"), copy: tn(fire.nearby!, "{n} satellite fire detection within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", "{n} satellite fire detections within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", { radius: fire.radius, miles: Math.round(fire.nearest!.miles), dir: t(fire.direction), near }) });
+    // The first group is built around the nearest detection, the one this notice is about.
+    const windNote = wind.state === "ok" && wind.fires[0]?.effect === "toward" ? ` ${t("Wind is blowing from this fire toward your home.")} ${t(WIND_CAUTION)}` : "";
+    out.push({ id: `fire-${todayISO()}-${fire.nearby}`, tone: "critical", icon: "flame", page: "Wildfire Risk", title: t(fire.state === "near" ? "Fire detected near your home" : "Fire activity in your area"), copy: tn(fire.nearby!, "{n} satellite fire detection within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", "{n} satellite fire detections within {radius} mi; nearest {miles} mi {dir}{near}. Check official orders.", { radius: fire.radius, miles: Math.round(fire.nearest!.miles), dir: t(fire.direction), near }) + windNote });
   }
   if (prefs.seasonReminders && season.state === "ok") {
     if (season.inSeason) out.push({ id: `season-on-${new Date().getFullYear()}-${season.season.start}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: t("Fire season is under way"), copy: t("Most fires in your county start {range}. Keep go-bags packed and vehicles fueled.", { range: season.range }) });
@@ -2298,7 +2821,7 @@ function NotificationPanel({ onClose, userKey }: { onClose: () => void; userKey:
     {notices.length === 0 ? <div className="panel-empty"><Icon name="check"/><b>{t("Nothing needs your attention")}</b><span>{t("Turn on reminders in Settings to get plan and fire-season nudges.")}</span></div>
       : notices.map((n) => <button type="button" className={`notification ${read.includes(n.id) ? "is-read" : ""}`} key={n.id} onClick={() => open(n)}>
         <span className={`notification-icon ${n.tone}`}><Icon name={n.icon}/></span>
-        <div><small>{t(n.tone === "critical" ? "FIRE ACTIVITY" : n.tone === "action" ? "ACTION" : "UPDATE")}</small><b>{n.title}</b><p>{n.copy}</p></div>
+        <div><small>{t(n.label ? n.label : n.tone === "critical" ? "FIRE ACTIVITY" : n.tone === "action" ? "ACTION" : "UPDATE")}</small><b>{n.title}</b><p>{n.copy}</p></div>
         {!read.includes(n.id) && <i className="unread-dot" aria-label={t("Unread")}/>}
       </button>)}
     <button type="button" className="panel-foot text-button" onClick={() => go("Settings")}>{t("Notification settings")}</button>
@@ -2329,7 +2852,7 @@ function HelpPanel({ onClose }: { onClose: () => void }) {
 
 // ---- dashboard ------------------------------------------------------------------
 
-function Dashboard({ openScore }: { openScore: () => void }) {
+function Dashboard({ openScore, guide }: { openScore: () => void; guide?: ReactNode }) {
   const user = useCurrentUser();
   const { profile } = useHousehold();
   const { readiness, score, go } = useReadiness();
@@ -2374,6 +2897,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
         <p>{readiness.next.length ? <>{rich("Your household is {ready}.", { ready: <b>{t("{n}% ready", { n: readiness.score })}</b> })} {top.length >= 3 ? t("Your next three tasks would add about {n} points.", { n: topGain }) : tn(readiness.next.length, "{n} task left.", "{n} tasks left.")}</> : t("Every task in your plan is done. Review it before each fire season.")}</p></div>
       <div className="welcome-actions">{!countyLabel(profile) && <Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button>}<Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
     </section>
+    {guide}
 
     <div className="status-tiles">
       {([["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"], ["wind", "AIR QUALITY", airTile, "Wildfire Risk"]] as [IconName, string, { tone: string; title: string; copy: string }, string][]).map(([icon, kicker, tile, page]) =>
@@ -2422,6 +2946,7 @@ function Dashboard({ openScore }: { openScore: () => void }) {
 }
 
 function ScoreModal({ close }: { close: () => void }) {
+  const modal = useModalFocus<HTMLDivElement>();
   const { readiness, score } = useReadiness();
   const { t, tn, time } = useI18n();
   const [weights, setWeights] = useState(false);
@@ -2431,7 +2956,7 @@ function ScoreModal({ close }: { close: () => void }) {
   useEffect(() => { const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); }; document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key); }, [close]);
   const strongest = [...readiness.categories].sort((a, b) => b.pct - a.pct)[0];
   const opportunity = [...readiness.categories].sort((a, b) => (b.points - b.earned) - (a.points - a.earned))[0];
-  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div className="modal" role="dialog" aria-modal="true" aria-label={t("How your readiness score is calculated")}>
+  return <div className="modal-wrap"><div className="scrim" onClick={close}/><div ref={modal} className="modal" role="dialog" aria-modal="true" aria-label={t("How your readiness score is calculated")}>
     <div className="modal-head"><div><span className="kicker">{t("TRANSPARENT SCORING")}</span><h2>{t("How your readiness score is calculated")}</h2><p>{t("Your score is the share of preparedness points you've earned:")} <b>{t("{done} of {total}", { done: earned, total })}</b>.</p></div><button className="icon-button" onClick={close} aria-label={t("Close")}><Icon name="close"/></button></div>
     <div className="score-summary"><ScoreRing score={score} compact/><div><Badge tone={readiness.band.tone}>{t(readiness.band.label).toUpperCase()}</Badge><b>{t("{done} of {total} tasks done", { done: readiness.doneCount, total: readiness.applicable.length })}</b><p>{strongest ? t("Strongest: {a}. Biggest opportunity: {b}.", { a: t(strongest.category).toLowerCase(), b: t(opportunity.category).toLowerCase() }) : ""}</p></div></div>
     <div className="rule-note"><Icon name="shield"/><div><b>{t("Rules-based, not a black box")}</b><span>{t("Each task has a fixed weight. Most update automatically from your household profile; the rest you confirm in your plan.")}{skipped ? ` ${tn(skipped, "{n} task that doesn't apply to your household isn't counted.", "{n} tasks that don't apply to your household aren't counted.")}` : ""}</span></div></div>
@@ -2453,7 +2978,19 @@ function PreparednessPlan({ score: shownScore }: { score: number }) {
   const paths = useMemo(() => improvementPaths(profile, readiness), [profile, readiness]);
   const [open, setOpen] = useState<Set<string>>(() => new Set(paths.filter((p) => p.recommended).map((p) => p.id)));
   const [showDone, setShowDone] = useState(false);
+  const [quick, setQuick] = useState(false); // only tasks of 10 minutes or less
+  const [more, setMore] = useState<Set<string>>(() => new Set()); // paths showing every task, not just the next 3
+  // Tasks just checked off stay in view for a moment, marked done, before they tuck away.
+  const [recent, setRecent] = useState<Record<string, true>>({});
+  const timers = useRef<number[]>([]);
+  useEffect(() => () => timers.current.forEach((x) => window.clearTimeout(x)), []);
+  const celebrate = (id: string) => {
+    setRecent((r) => ({ ...r, [id]: true }));
+    timers.current.push(window.setTimeout(() => setRecent((r) => { const n = { ...r }; delete n[id]; return n; }), 2600));
+  };
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleMore = (id: string) => setMore((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const PREVIEW = 3;
   const notApplicable = readiness.tasks.filter((task) => !task.applicable);
   const nextLevel = readiness.nextLevel;
   const level = nextLevel ? t(nextLevel.label).toLowerCase() : "";
@@ -2488,12 +3025,16 @@ function PreparednessPlan({ score: shownScore }: { score: number }) {
 
       <div className="section-bar">
         <div><h2>{t("Your improvement paths")}</h2><p>{t("Five ways to get safer, ranked for your household. Start with the first.")}</p></div>
-        <label className="inline-switch"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)}/><span aria-hidden="true"/>{t("Show finished tasks")}</label>
+        <div className="plan-filters">
+          <label className="inline-switch"><input type="checkbox" checked={quick} onChange={(e) => setQuick(e.target.checked)}/><span aria-hidden="true"/>{t("Quick wins only (10 min or less)")}</label>
+          <label className="inline-switch"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)}/><span aria-hidden="true"/>{t("Show finished tasks")}</label>
+        </div>
       </div>
 
       <ol className="path-list">{paths.map((p, i) => {
         const isOpen = open.has(p.id);
-        const tasks = p.tasks.filter((task) => showDone || !task.done);
+        const tasks = p.tasks.filter((task) => (showDone || !task.done || recent[task.id]) && (!quick || taskMinutes(task.time) <= 10));
+        const shown = more.has(p.id) ? tasks : tasks.slice(0, PREVIEW);
         return <li key={p.id} className={`card path-card status-${p.status} ${p.recommended ? "recommended" : ""} ${isOpen ? "open" : ""}`}>
           <button type="button" className="path-head" aria-expanded={isOpen} aria-controls={`path-${p.id}`} onClick={() => toggle(p.id)}>
             <span className="path-rank">{i + 1}</span>
@@ -2506,10 +3047,11 @@ function PreparednessPlan({ score: shownScore }: { score: number }) {
             <Icon name="chevron" size={16}/>
           </button>
           <div className="path-why">{p.reasons.slice(0, isOpen ? 3 : 1).map((r) => <p key={r.text}><Icon name="spark" size={13}/>{t(r.text, r.vars)}</p>)}</div>
-          {!isOpen && p.next && <div className="path-next"><span>{t("Next")}</span><b>{t(p.next.title)}</b><em>{t("+{n} pts", { n: scoreGain(readiness, p.next) })}</em><TaskAction task={p.next} compact/></div>}
+          {!isOpen && p.next && <div className="path-next"><span>{t("Next")}</span><b>{t(p.next.title)}</b><em>{t("+{n} pts", { n: scoreGain(readiness, p.next) })}</em><TaskAction task={p.next} compact onDone={celebrate}/></div>}
           {isOpen && <div className="path-tasks" id={`path-${p.id}`}>
-            {tasks.length ? tasks.map((task) => <PlanTaskRow key={task.id} task={task} levelTag={levelIds.has(task.id) ? level : ""}/>)
-              : <p className="path-empty"><Icon name="check" size={15}/>{t("Every task on this path is done.")}</p>}
+            {tasks.length ? shown.map((task) => <PlanTaskRow key={task.id} task={task} levelTag={levelIds.has(task.id) ? level : ""} justDone={!!recent[task.id] && task.done} onDone={celebrate}/>)
+              : <p className="path-empty"><Icon name="check" size={15}/>{t(quick && p.done < p.total ? "No quick wins left on this path. Turn off \"Quick wins only\" to see the rest." : "Every task on this path is done.")}</p>}
+            {tasks.length > PREVIEW && <button type="button" className="text-button path-more" aria-expanded={more.has(p.id)} onClick={() => toggleMore(p.id)}>{more.has(p.id) ? t("Show fewer") : tn(tasks.length - PREVIEW, "Show {n} more task", "Show {n} more tasks")}</button>}
             {!showDone && p.done > 0 && <button type="button" className="text-button path-done-toggle" onClick={() => setShowDone(true)}>{tn(p.done, "Show {n} finished task", "Show {n} finished tasks")}</button>}
           </div>}
         </li>;
@@ -2520,20 +3062,20 @@ function PreparednessPlan({ score: shownScore }: { score: number }) {
 }
 
 /** One task in a path: check, title, why, effort, source, and its action. */
-function PlanTaskRow({ task, levelTag }: { task: TaskState; levelTag: string }) {
+function PlanTaskRow({ task, levelTag, justDone = false, onDone }: { task: TaskState; levelTag: string; justDone?: boolean; onDone?: (id: string) => void }) {
   const { readiness, setTaskDone } = useReadiness();
   const { t, time } = useI18n();
-  return <article className={`plan-task ${task.done ? "is-done" : ""}`}>
+  return <article className={`plan-task ${task.done ? "is-done" : ""} ${justDone ? "just-done" : ""}`}>
     {task.auto ? <span className={`task-check auto ${task.done ? "checked" : ""}`} title={t(task.done ? "Done: detected from your household profile" : "Completes automatically from your household profile")}>{task.done ? <Icon name="check" size={15}/> : <Icon name="spark" size={13}/>}</span>
-      : <button type="button" role="checkbox" aria-checked={task.done} aria-label={`${t(task.done ? "Mark not done" : "Mark done")}: ${t(task.title)}`} className={`task-check manual ${task.done ? "checked" : ""}`} onClick={() => setTaskDone(task.id, !task.done)}>{task.done && <Icon name="check" size={15}/>}</button>}
+      : <button type="button" role="checkbox" aria-checked={task.done} aria-label={`${t(task.done ? "Mark not done" : "Mark done")}: ${t(task.title)}`} className={`task-check manual ${task.done ? "checked" : ""}`} onClick={() => { setTaskDone(task.id, !task.done); if (!task.done) onDone?.(task.id); }}>{task.done && <Icon name="check" size={15}/>}</button>}
     <div className="task-body">
-      <h3>{t(task.title)}{levelTag && !task.done && <span className="level-tag"><Icon name="arrow" size={11}/>{t("Counts toward {level}", { level: levelTag })}</span>}</h3>
+      <h3>{t(task.title)}{justDone && <span className="task-cheer" aria-hidden="true"><Icon name="check" size={12}/>{t("Done!")}</span>}{levelTag && !task.done && <span className="level-tag"><Icon name="arrow" size={11}/>{t("Counts toward {level}", { level: levelTag })}</span>}</h3>
       <p>{t(task.why)}</p>
       <div className="meta"><span className="task-points">{t("+{n} pts", { n: scoreGain(readiness, task) })}</span><span><Icon name="clock" size={13}/>{time(task.time)}</span><span>{task.source}</span><span className={`task-kind-label ${task.auto ? "auto" : "manual"}`}>{t(task.auto ? "Automatic" : "You confirm")}</span>{task.done && task.doneAt && <span className="task-done-date"><Icon name="check" size={13}/>{t("Done {date}", { date: formatDate(task.doneAt) })}</span>}</div>
       {/* Products that help finish this task (e.g. gutter guards and a ladder for "Clean dry leaves from your roof and gutters"). */}
       {!task.done && <ShopForNeeds needs={needsForTask(task.id)} label="Shop for this task"/>}
     </div>
-    <TaskAction task={task}/>
+    <TaskAction task={task} onDone={onDone}/>
   </article>;
 }
 
@@ -2763,6 +3305,7 @@ function Accessibility({ onSignIn }: { onSignIn: () => void }) {
   const plan = profile.access;
   const a = analyzeAccess(plan, people);
   const [tab, setTab] = useState<AccessTab>("Overview");
+  useRequestedAccessTab(setTab);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const setAccess = (change: (x: AccessPlan) => AccessPlan) => update((p) => ({ ...p, access: change(p.access) }));
   const ctx: AccessCtx = { plan, people, a, setAccess, setTab };
@@ -2943,6 +3486,8 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
   const valid = isEmail(email);
   // The status belongs to the address that was emailed, so changing the address resets it.
   const notifiedAt = caregiver.notifiedAt && email && sameEmail(email, caregiver.notifiedEmail) ? caregiver.notifiedAt : null;
+  const online = useOnline();
+  const { readOnly } = useOffline();
   const status = sending ? "Sending…" : notifiedAt ? `Emailed ${new Date(notifiedAt).toLocaleDateString(activeLocale, { month: "short", day: "numeric" })}` : "Not notified yet";
 
   const send = async () => {
@@ -2971,8 +3516,8 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
       <label>Relationship<input value={caregiver.relationship} maxLength={60} autoComplete="off" placeholder="e.g. Daughter, neighbor" onChange={(e) => edit({ relationship: e.target.value })}/></label>
       <label className="hh-wide">Caregiver email<input type="email" value={caregiver.email} maxLength={254} autoComplete="off" placeholder="name@example.com" aria-invalid={email !== "" && !valid} onChange={(e) => edit({ email: e.target.value })}/></label>
     </div>
-    <div className="settings-inline"><div><b>{status}</b><small>{!user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll get a short email saying you chose them."}</small></div>
-      <Button icon="bell" disabled={sending || !valid || !user.signedIn} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
+    <div className="settings-inline"><div><b>{status}</b><small>{!online || readOnly ? "Emailing a caregiver needs an internet connection." : !user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll get a short email saying you chose them."}</small></div>
+      <Button icon="bell" disabled={sending || !valid || !user.signedIn || !online || readOnly} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
     {/* CHANGE 38: Opt-in fire alerts for this caregiver, sent by the server's scheduled check. */}
     <div className="access-toggles caregiver-fire">
       <Toggle id={`cg-fire-${personId}`} label="Email them if fire is detected near home" detail={`ReadyCA checks NASA satellite data every 30 minutes. If fire is detected within ${profile.preferences.fireRadiusMiles} mi of home, it emails them, at most once a day, and again if it comes within 15 mi.`} checked={caregiver.fireAlerts} onChange={(v) => edit({ fireAlerts: v })}/>
@@ -3172,6 +3717,25 @@ function SettingsSection({ icon, title, copy, children, id }: { icon: IconName; 
   return <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}><header><span className="settings-icon"><Icon name={icon}/></span><div><h2 id={`${id}-title`}>{t(title)}</h2><p>{t(copy)}</p></div></header><div className="settings-body">{children}</div></section>;
 }
 
+// What ReadyCA keeps in this browser, leaving out other accounts' entries, the
+// translation cache, and the offline copy of the plan (it repeats the household).
+function deviceData(userId?: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith("readyca-") || key.startsWith("readyca-mt-") || key === "readyca-offline-plan") continue;
+      if (key.startsWith("readyca-read-") && key !== readStore.key(userId ?? "guest")) continue;
+      const value = localStorage.getItem(key) ?? "";
+      try { out[key] = JSON.parse(value); } catch { out[key] = value; }
+    }
+  } catch { /* storage unavailable */ }
+  return out;
+}
+/** Removes personal records after an account is deleted. Display settings stay, like language and theme. */
+function clearAccountFromDevice(userId: string) {
+  try { for (const key of [readStore.key(userId), "readyca-offline-plan", "readyca-alerted", "readyca-game-stats", "readyca-game-best"]) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
 function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
   const user = useCurrentUser();
   const { t } = useI18n();
@@ -3182,6 +3746,10 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   // the status message when a different account signs in, so "Name updated." stays visible.
   useEffect(() => { setName(user.name === FALLBACK_NAME ? "" : user.name); }, [user.name]);
   useEffect(() => { setStatus(null); }, [user.email]);
+  const { readOnly } = useOffline();
+  if (readOnly) return <SettingsSection id="account" icon="users" title="Account" copy="Your name, sign-in email, and password.">
+    <div className="settings-inline"><div><b>{user.name}</b><small>{t("You're offline. Reconnect to change your name or password.")}</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
+  </SettingsSection>;
   if (!user.signedIn) return <SettingsSection id="account" icon="users" title="Account" copy="Sign in to save your household, plans, and progress across devices.">
     <div className="account-guest"><div className="avatar">{user.initials}</div><div><b>{t("You're browsing as a guest")}</b><small>{t("The sample household resets when you leave. Sign in or create an account to keep your own plan.")}</small></div><Button onClick={onSignIn}>Sign in</Button></div>
   </SettingsSection>;
@@ -3207,7 +3775,7 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   </SettingsSection>;
 }
 
-function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
+function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: string; onSignIn: () => void; onSignOut: () => void; onDeleteAccount: (email: string) => Promise<string | null> }) {
   const user = useCurrentUser();
   const { profile, update, saveState } = useHousehold();
   const { readiness, go } = useReadiness();
@@ -3219,8 +3787,10 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
   const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice((n) => (n === text ? null : n)), 4000); };
 
   // Data export: everything ReadyCA stores about the household, as a JSON file.
-  const download = () => {
-    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((task) => task.done).map((task) => ({ id: task.id, title: task.title, doneAt: task.doneAt })) }, household: profile };
+  const download = async () => {
+    // The score summary saved next to the household, and what's kept only on this device.
+    const progress = userId ? await loadProgress(userId) : null;
+    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((task) => task.done).map((task) => ({ id: task.id, title: task.title, doneAt: task.doneAt })) }, household: profile, savedProgress: progress, thisDevice: deviceData(userId) };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `readyca-household-${todayISO()}.json` });
     document.body.appendChild(a); a.click(); a.remove();
@@ -3237,10 +3807,23 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
     update(() => emptyProfile());
     flash(t(user.signedIn ? "Household data deleted from your account." : "Sample household cleared."));
   };
+  const [closing, setClosing] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [closeError, setCloseError] = useState<string | null>(null);
+  const [closeBusy, setCloseBusy] = useState(false);
+  const confirmed = !!user.email && confirmText.trim().toLowerCase() === user.email.toLowerCase();
+  const closeAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmed || closeBusy) return;
+    setCloseBusy(true); setCloseError(null);
+    const error = await onDeleteAccount(confirmText.trim());
+    // On success the app has already moved to the home page.
+    if (error) { setCloseError(error); setCloseBusy(false); }
+  };
 
   return <div className="settings-page"><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your language, account, location, notifications, accessibility, data, and see where ReadyCA's guidance comes from."/>
     {notice && <div className="settings-toast" role="status"><Icon name="check" size={15}/>{notice}</div>}
-    <nav className="settings-jump" aria-label={t("Settings sections")}>{[["language", "Language"], ["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["privacy", "Data & privacy"], ["sources", "Sources"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t(label)}</a>)}</nav>
+    <nav className="settings-jump" aria-label={t("Settings sections")}>{[["language", "Language"], ["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["offline", "Offline plan"], ["privacy", "Data & privacy"], ["sources", "Sources"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t(label)}</a>)}</nav>
 
     <SettingsSection id="language" icon="globe" title="Language" copy="Choose the language for ReadyCA's menus, dashboard, and preparedness plan. Saved on this device.">
       <div className="lang-row"><div><span className="setting-label">{t("App language")}</span>{lang !== "en" && <small>{machine === "checking" ? t("Checking automatic translation…")
@@ -3250,6 +3833,8 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
 
     <AccountSettings onSignIn={onSignIn} onSignOut={onSignOut}/>
 
+    <OfflinePlanSettings flash={flash}/>
+
     <SettingsSection id="location" icon="pin" title="Preparedness location" copy={t("{place}. Your county sets local fire risk and fire-season timing.", { place: locationLong(profile) })}>
       <LocationForm/>
       <div className="settings-inline"><div><b>{t("Household")}</b><small>{tn(1 + profile.members.length, "{n} person", "{n} people")} · {tn(profile.pets.length, "{n} pet", "{n} pets")} · {tn(profile.vehicles.length, "{n} vehicle", "{n} vehicles")}</small></div><Button variant="secondary" onClick={() => go("My Household")}>Manage household</Button></div>
@@ -3258,6 +3843,7 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
     <SettingsSection id="notifications" icon="bell" title="Emergency notifications" copy="What appears in the bell menu while you use ReadyCA.">
       <Toggle id="pref-fires" label="Fire detections near home" detail="Alert when NASA satellites detect a fire within your chosen distance." checked={prefs.fireAlerts} onChange={(v) => setPref({ fireAlerts: v })}/>
       {prefs.fireAlerts && <div className="radius-row"><label htmlFor="pref-radius">{t("Alert distance")}</label><select id="pref-radius" value={prefs.fireRadiusMiles} onChange={(e) => setPref({ fireRadiusMiles: Number(e.target.value) })}>{[10, 25, 50, 100].map((m) => <option key={m} value={m}>{t("Within {n} miles", { n: m })}</option>)}</select></div>}
+      <Toggle id="pref-zone" label="Evacuation zone alerts" detail="Show a banner and a notification when your zone is listed with a warning or order. Works only while ReadyCA is open." checked={prefs.zoneAlerts} onChange={(v) => setPref({ zoneAlerts: v })}/>
       <Toggle id="pref-plan" label="Plan reminders" detail="Nudges for your highest-impact unfinished tasks." checked={prefs.planReminders} onChange={(v) => setPref({ planReminders: v })}/>
       <Toggle id="pref-season" label="Fire-season reminders" detail="A heads-up two months before your county's fire season." checked={prefs.seasonReminders} onChange={(v) => setPref({ seasonReminders: v })}/>
       <p className="settings-note"><Icon name="shield" size={14}/> {t("ReadyCA doesn't send texts or emergency alerts. For evacuation orders,")} <a href="https://calalerts.org/" target="_blank" rel="noreferrer">{t("sign up for your county's official alerts")}</a>.</p>
@@ -3276,6 +3862,8 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
         <li><b>{t("Your household plan")}</b> {t(user.signedIn ? "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) is saved to your account. Database rules let only you read or change it." : "(people, pets, vehicles, contacts, supplies, evacuation plans, and progress) stays in this browser tab while you explore the sample household.")}</li>
         <li><b>{t("Addresses you search")}</b> {t("are sent to OpenStreetMap's address and routing services to find places and routes.")}</li>
         <li><b>{t("Fire detections")}</b> {t("come from NASA FIRMS; your location isn't sent there.")}</li>
+        <li><b>{t("Wind and air quality")}</b> {t("come from Open-Meteo, which receives your home's location rounded to about 6 miles.")}</li>
+        <li><b>{t("Evacuation zone")}</b> {t("lookups send your county's and Cal OES's map services a rounded area around your home, not its exact position. Cal OES also receives your zone code.")}</li>
         {/* CHANGE 19: Tell people which details leave ReadyCA when they email a caregiver. */}
         <li><b>{t("Caregiver emails")}</b> {t("are sent through Resend only when you press Email caregiver. Resend receives the caregiver's name and email, your name and account email, and the name of the person they're helping.")}</li>
         <li><b>{t("Language, accessibility, and notification read status")}</b> {t("are stored only on this device.")}</li>
@@ -3284,6 +3872,14 @@ function Settings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: ()
         <div className="settings-inline"><div><b>{t("Download my data")}</b><small>{t("A JSON file of everything ReadyCA has about your household.")}</small></div><Button variant="secondary" icon="download" onClick={download}>Download</Button></div>
         <div className="settings-inline"><div><b>{t("Reset plan progress")}</b><small>{t("Clears checked-off tasks and score history. Household details stay.")}</small></div><Button variant="secondary" onClick={resetPlan}>Reset progress</Button></div>
         <div className="settings-inline danger"><div><b>{t("Delete household data")}</b><small>{t(user.signedIn ? "Removes your household plan from your account. Your sign-in stays active." : "Removes your household plan. Your sign-in stays active.")}</small></div><Button variant="danger" onClick={deleteHousehold}>Delete data</Button></div>
+        {user.signedIn && <div className="settings-inline danger"><div><b>{t("Delete my account")}</b><small>{t("Permanently deletes your sign-in and everything saved to your account. Download your data first if you want a copy.")}</small></div>{!closing && <Button variant="danger" onClick={() => { setClosing(true); setConfirmText(""); setCloseError(null); }}>Delete account</Button>}</div>}
+        {user.signedIn && closing && <form className="close-account" onSubmit={closeAccount}>
+          <p><b>{t("This can't be undone.")}</b> {t("Your household, plans, and progress will be deleted, and caregivers will stop getting fire alerts. Emails already sent can't be recalled.")}</p>
+          <label htmlFor="close-confirm">{t("Type your email address, {email}, to confirm", { email: user.email ?? "" })}</label>
+          <input id="close-confirm" type="email" autoComplete="off" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} disabled={closeBusy}/>
+          {closeError && <p className="place-search-error" role="alert">{t(closeError)}</p>}
+          <div className="zone-actions"><button type="submit" className="btn btn-danger" disabled={!confirmed || closeBusy}><span>{t(closeBusy ? "Deleting…" : "Permanently delete my account")}</span></button><button type="button" className="btn btn-secondary" disabled={closeBusy} onClick={() => setClosing(false)}>{t("Cancel")}</button></div>
+        </form>}
       </div>
       {saveState === "error" && <p className="settings-note error">{t("Changes couldn't be saved to your account right now.")}</p>}
     </SettingsSection>

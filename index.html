@@ -6,6 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title><!-- figma:title --></title>
     <meta name="theme-color" content="#0b0f0e" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="ReadyCA" />
     <!-- Set the theme before first paint so there is no flash. Same rule as src/lib/theme.ts. -->
     <script>
       (function () {
@@ -15,11 +17,18 @@
         document.documentElement.dataset.theme = t;
       })();
     </script>
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"WebApplication","name":"ReadyCA","url":"https://readyca.netlify.app/","applicationCategory":"LifestyleApplication","operatingSystem":"Any","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"areaServed":{"@type":"State","name":"California"},"description":"Wildfire preparedness for California households: live fires near home, evacuation planning, and a personal readiness checklist."}
+    </script>
     <!-- figma:head-end -->
   </head>
   <body>
     <!-- figma:body-start -->
     <div id="root"></div>
+    <noscript>
+      <h1>ReadyCA: California wildfire readiness</h1>
+      <p>Free wildfire preparedness for California households. ReadyCA needs JavaScript to run. For evacuation orders, go to <a href="https://protect.genasys.com/">Genasys Protect</a>. For active fires, go to <a href="https://www.fire.ca.gov/incidents">CAL FIRE</a>. In an emergency, call 911.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
     <!-- figma:body-end -->
   </body>

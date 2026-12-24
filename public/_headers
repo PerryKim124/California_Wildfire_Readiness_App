@@ -1,0 +1,30 @@
+# Netlify response headers. Only the home page belongs in search results: the app's screens
+# show a sample household to anyone signed out, and sign-in and setup pages have no content.
+/signin
+  X-Robots-Tag: noindex
+/signup
+  X-Robots-Tag: noindex
+/setup
+  X-Robots-Tag: noindex
+/dashboard
+  X-Robots-Tag: noindex
+/household
+  X-Robots-Tag: noindex
+/wildfire-risk
+  X-Robots-Tag: noindex
+/evacuation
+  X-Robots-Tag: noindex
+/accessibility
+  X-Robots-Tag: noindex
+/plan
+  X-Robots-Tag: noindex
+/plan/*
+  X-Robots-Tag: noindex
+/practice
+  X-Robots-Tag: noindex
+/advisor
+  X-Robots-Tag: noindex
+/progress
+  X-Robots-Tag: noindex
+/settings
+  X-Robots-Tag: noindex
