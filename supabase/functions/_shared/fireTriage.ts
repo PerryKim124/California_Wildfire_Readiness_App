@@ -7,7 +7,8 @@
 //
 //   wildfire     near a wildfire that isn't contained yet (CAL FIRE or the national WFIGS list)
 //   contained    near a fire contained in the last 14 days (it can smolder for weeks)
-//   prescribed   near a planned (prescribed) burn listed by WFIGS
+//   prescribed   near a planned (prescribed) burn listed by WFIGS: one on its current list, or
+//                one started in the last 5 days (burns drop off the current list quickly)
 //   steady       hot at this same spot on 5 or more of the last 7 days: likely industrial heat
 //   unexplained  none of the above: treat it as a possible new fire
 //
@@ -30,6 +31,16 @@ const TIMEOUT_MS = 20_000;
 const DAY = 86_400_000;
 const CALFIRE_URL = "https://incidents.fire.ca.gov/umbraco/api/IncidentApi/List?inactive=true";
 const WFIGS_URL = "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query";
+const WFIGS_YEAR_URL = "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_YearToDate/FeatureServer/0/query";
+/** How far back a planned burn on the year-to-date list still explains a detection. */
+const RECENT_BURN_DAYS = 5;
+const rxName = (s: string) => titleCase(s.replace(/\s+RX$/i, ""));
+type Bounds = { south: number; west: number; north: number; east: number };
+const envelope = (b: Bounds) => ({
+  geometry: [b.west, b.south, b.east, b.north].join(","),
+  geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects", returnGeometry: "true", outSR: "4326", f: "json",
+});
+type ArcGisBody = { features?: { attributes?: Record<string, unknown>; geometry?: { x?: number; y?: number } }[]; error?: unknown };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -77,22 +88,20 @@ async function calFire(now: number): Promise<{ active: Place[]; contained: Place
 }
 
 /** The national interagency list (WFIGS): wildfires on any land, and planned burns. */
-async function wfigs(now: number, bounds: { south: number; west: number; north: number; east: number }): Promise<{ active: Place[]; contained: Place[]; prescribed: Place[] }> {
+async function wfigs(now: number, bounds: Bounds): Promise<{ active: Place[]; contained: Place[]; prescribed: Place[] }> {
   const params = new URLSearchParams({
-    where: "1=1",
-    geometry: [bounds.west, bounds.south, bounds.east, bounds.north].join(","),
-    geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
+    ...envelope(bounds), where: "1=1",
     outFields: "IncidentName,IncidentTypeCategory,IncidentSize,PercentContained,ContainmentDateTime,FireOutDateTime",
-    returnGeometry: "true", outSR: "4326", resultRecordCount: "2000", f: "json",
+    resultRecordCount: "2000",
   });
-  const body = (await getJson(`${WFIGS_URL}?${params}`)) as { features?: { attributes?: Record<string, unknown>; geometry?: { x?: number; y?: number } }[]; error?: unknown };
+  const body = (await getJson(`${WFIGS_URL}?${params}`)) as ArcGisBody;
   if (body.error || !Array.isArray(body.features)) throw new Error("unexpected WFIGS response");
   const active: Place[] = [], contained: Place[] = [], prescribed: Place[] = [];
   for (const f of body.features) {
     const a = f.attributes ?? {}, lat = num(f.geometry?.y), lng = num(f.geometry?.x), name = str(a.IncidentName);
     if (!name || lat == null || lng == null) continue;
     const type = str(a.IncidentTypeCategory);
-    if (type === "RX") { prescribed.push({ name: titleCase(name.replace(/\s+RX$/i, "")), lat, lng, radiusMiles: 8, source: "WFIGS" }); continue; }
+    if (type === "RX") { prescribed.push({ name: rxName(name), lat, lng, radiusMiles: 8, source: "WFIGS" }); continue; }
     if (type !== "WF") continue;
     const place = { name: fireName(name), lat, lng, radiusMiles: reachMiles(num(a.IncidentSize)), source: "WFIGS" };
     const out = time(a.FireOutDateTime), containedAt = time(a.ContainmentDateTime), pct = num(a.PercentContained);
@@ -101,6 +110,27 @@ async function wfigs(now: number, bounds: { south: number; west: number; north: 
     else active.push(place);
   }
   return { active, contained, prescribed };
+}
+
+/** Planned burns started in the last few days, from WFIGS's year-to-date list. A burn declared
+ *  out more than a day ago no longer explains new heat. */
+async function recentBurns(now: number, bounds: Bounds): Promise<Place[]> {
+  const since = new Date(now - RECENT_BURN_DAYS * DAY).toISOString().slice(0, 19).replace("T", " ");
+  const params = new URLSearchParams({
+    ...envelope(bounds), where: `IncidentTypeCategory = 'RX' AND FireDiscoveryDateTime >= TIMESTAMP '${since}'`,
+    outFields: "IncidentName,FireOutDateTime", resultRecordCount: "2000",
+  });
+  const body = (await getJson(`${WFIGS_YEAR_URL}?${params}`)) as ArcGisBody;
+  if (body.error || !Array.isArray(body.features)) throw new Error("unexpected WFIGS response");
+  const out: Place[] = [];
+  for (const f of body.features) {
+    const a = f.attributes ?? {}, lat = num(f.geometry?.y), lng = num(f.geometry?.x), name = str(a.IncidentName);
+    if (!name || lat == null || lng == null) continue;
+    const ended = time(a.FireOutDateTime);
+    if (ended != null && now - ended > DAY) continue;
+    out.push({ name: rxName(name), lat, lng, radiusMiles: 8, source: "WFIGS" });
+  }
+  return out;
 }
 
 // ---- the 7-day history: which ~400 m cells were hot on which days ----
@@ -134,16 +164,17 @@ function nearest(places: Place[], lat: number, lng: number) {
 export type TriageSources = { active: Place[]; contained: Place[]; prescribed: Place[]; history: History | null; checks: TriageChecks };
 
 /** Loads what the checks need. Each source may fail on its own; its check is then skipped. */
-export async function loadTriageSources(bounds: { south: number; west: number; north: number; east: number }, history: Promise<History>): Promise<TriageSources> {
+export async function loadTriageSources(bounds: Bounds, history: Promise<History>): Promise<TriageSources> {
   const now = Date.now();
-  const [cf, wf, hist] = await Promise.allSettled([calFire(now), wfigs(now, bounds), history]);
+  const [cf, wf, rx, hist] = await Promise.allSettled([calFire(now), wfigs(now, bounds), recentBurns(now, bounds), history]);
   const active: Place[] = [], contained: Place[] = [], prescribed: Place[] = [];
   if (cf.status === "fulfilled") { active.push(...cf.value.active); contained.push(...cf.value.contained); }
   if (wf.status === "fulfilled") { active.push(...wf.value.active); contained.push(...wf.value.contained); prescribed.push(...wf.value.prescribed); }
+  if (rx.status === "fulfilled") prescribed.push(...rx.value);
   return {
     active, contained, prescribed,
     history: hist.status === "fulfilled" ? hist.value : null,
-    checks: { incidents: cf.status === "fulfilled" || wf.status === "fulfilled", prescribed: wf.status === "fulfilled", history: hist.status === "fulfilled" },
+    checks: { incidents: cf.status === "fulfilled" || wf.status === "fulfilled", prescribed: wf.status === "fulfilled" || rx.status === "fulfilled", history: hist.status === "fulfilled" },
   };
 }
 

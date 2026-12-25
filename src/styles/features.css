@@ -129,3 +129,5 @@
 @media (max-width:900px){.shared-region{margin:12px 14px 0}}
 
 @media (prefers-reduced-motion:reduce){.leave-step,.leave-button{transition:none}}
+/* Wildfire Risk: CAL FIRE incidents sit above the satellite map, full width. */
+.incidents-card{margin-bottom:20px}

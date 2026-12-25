@@ -664,9 +664,11 @@ function OnlineOnly({ what, children }: { what: string; children: ReactNode }) {
 
 function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
+    {/* Official incidents first: CAL FIRE confirms these; the satellite map below shows raw heat. */}
+    <IncidentsCard/>
     <div className="map-layout"><section className="card map-panel"><OnlineOnly what="The live fire map"><FireMap/></OnlineOnly><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
     <LiveFirePanel go={go}/></div>
-    <div className="risk-extra"><FireWeatherCard/><EvacZoneCard go={go}/><IncidentsCard/><AirQualityCard/><WindCard/></div>
+    <div className="risk-extra"><FireWeatherCard/><EvacZoneCard go={go}/><AirQualityCard/><WindCard/></div>
     <FireHistoryPanel/>
   </div>;
 }
