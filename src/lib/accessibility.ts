@@ -6,6 +6,8 @@
 // "Individuals with Disabilities" guidance, and California utility Medical Baseline /
 // Public Safety Power Shutoff (PSPS) programs.
 
+import { normalizeExpiry } from "./expiry";
+
 export type AbilityNeed = "wheelchair" | "mobility" | "blind" | "deaf" | "cognitive" | "speech" | "oxygen" | "power" | "serviceAnimal" | "sensory";
 export type TransportMode = "" | "household" | "accessible" | "paratransit" | "neighbor" | "self";
 
@@ -78,6 +80,8 @@ export type Medication = {
   rxNumber: string;
   pharmacy: string;
   prescriber: string;
+  /** Expiry date on the label (YYYY-MM-DD), if entered. */
+  expires?: string | null;
 };
 
 export type AccessPlan = {
@@ -353,6 +357,7 @@ export function normalizeAccess(raw: unknown): AccessPlan {
       ...m,
       id: str(m.id) || Math.random().toString(36).slice(2), name: str(m.name), personId: str(m.personId), dose: str(m.dose), schedule: str(m.schedule),
       daysOnHand: num(m.daysOnHand), refrigerate: Boolean(m.refrigerate), critical: Boolean(m.critical), rxNumber: str(m.rxNumber), pharmacy: str(m.pharmacy), prescriber: str(m.prescriber),
+      expires: normalizeExpiry(m.expires),
     })),
     power: { ...obj(r.power), ...base.power, ...flags(r.power) },
     medChecks: flags(r.medChecks),

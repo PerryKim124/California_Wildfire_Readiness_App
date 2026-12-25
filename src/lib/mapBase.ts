@@ -3,7 +3,7 @@
 
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import type { FireDetection } from "./firms";
+import { KIND_LABEL, type FireDetection } from "./firms";
 import { prefersReducedMotion } from "./theme";
 
 export const FIRE_STYLE: L.CircleMarkerOptions = { radius: 6, color: "#7f1d1d", weight: 1, fillColor: "#dc2626", fillOpacity: 0.85 };
@@ -82,7 +82,18 @@ export function addFires(layer: L.LayerGroup, fires: FireDetection[]) {
   fires.slice(0, MAX_PULSES).forEach((f) => L.marker([f.latitude, f.longitude], { icon: firePulse(26), interactive: false, keyboard: false }).addTo(layer));
   for (const f of fires) {
     const where = f.nearest ? ` · ${f.nearest.miles} mi ${f.nearest.direction} of ${escapeHtml(f.nearest.name)}` : "";
-    L.circleMarker([f.latitude, f.longitude], FIRE_STYLE).bindTooltip(`Satellite fire detection${where}`, { direction: "top", offset: [0, -6] }).addTo(layer);
+    const note = f.note ? `<br>${escapeHtml(f.note)}` : "";
+    L.circleMarker([f.latitude, f.longitude], FIRE_STYLE).bindTooltip(`Satellite fire detection${where}${note}`, { direction: "top", offset: [0, -6] }).addTo(layer);
+  }
+}
+
+/** Heat that's most likely not a threat (planned burns, contained fires, industrial heat): small
+ *  gray dots without pulses, drawn under the fires. */
+export const HEAT_STYLE: L.CircleMarkerOptions = { radius: 4, color: "#57534e", weight: 1, fillColor: "#a8a29e", fillOpacity: 0.85 };
+export function addHeat(layer: L.LayerGroup, heat: FireDetection[]) {
+  for (const f of heat) {
+    const label = f.kind ? KIND_LABEL[f.kind] : "Heat source";
+    L.circleMarker([f.latitude, f.longitude], HEAT_STYLE).bindTooltip(`${label}${f.note ? `<br>${escapeHtml(f.note)}` : ""}`, { direction: "top", offset: [0, -6] }).addTo(layer);
   }
 }
 

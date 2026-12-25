@@ -4,6 +4,7 @@ import { supabase } from "./supabase";
 import { TimeoutError, withTimeout } from "./network";
 import type { RouteStep } from "./geo";
 import { demoAccessPlan, emptyAccessPlan, normalizeAccess, type AccessPlan } from "./accessibility";
+import { normalizeExpiry } from "./expiry";
 
 // Everything ReadyCA knows about one account's household. Stored as a single JSON
 // document per user in the household_profiles table (supabase/household.sql).
@@ -16,7 +17,8 @@ export type Vehicle = { id: string; name: string; seats: number; power: "Fuel" |
 export type ContactKind = "Emergency contact" | "Out-of-area contact" | "School / childcare" | "Neighbor";
 export type Contact = { id: string; name: string; kind: ContactKind; detail: string };
 export type ResourceStatus = "ready" | "attention" | "missing";
-export type ResourceState = { status: ResourceStatus; quantity: string; location: string; updatedAt: string | null };
+/** `expires`: when it goes bad (YYYY-MM-DD), for food, water, first aid and the like (lib/expiry.ts). */
+export type ResourceState = { status: ResourceStatus; quantity: string; location: string; updatedAt: string | null; expires?: string | null };
 /** A place picked on the evacuation map. */
 export type MapPlace = { label: string; lat: number; lng: number };
 /**
@@ -282,7 +284,7 @@ export function normalizeProfile(raw: unknown): HouseholdProfile {
     vehicles: entries(r.vehicles, "vehicle", { name: "", seats: 0, power: "Fuel", level: 0 }),
     contacts: entries(r.contacts, "contact", { name: "", kind: "Emergency contact", detail: "" }),
     meetingPoint: typeof r.meetingPoint === "string" ? r.meetingPoint : "",
-    resources: { ...base.resources, ...(r.resources ?? {}) },
+    resources: Object.fromEntries(Object.entries({ ...base.resources, ...(r.resources ?? {}) }).map(([k, v]) => [k, { ...v, expires: normalizeExpiry((v as ResourceState | undefined)?.expires) }])),
     evacuationPlanSaved: Boolean(r.evacuationPlanSaved),
     evacuation: normalizeEvacuation(r.evacuation, Boolean(r.evacuationPlanSaved)),
     plan: {
@@ -413,7 +415,10 @@ export async function loadHousehold(userId: string): Promise<{ profile: Househol
   }
 }
 
-export async function saveHousehold(userId: string, profile: HouseholdProfile): Promise<string | null> {
+/** Saves `householdId`'s household (the owner's user id). `signedInAs` is who must be signed in:
+ *  the owner, or a member with edit access to a household shared with them (supabase/sharing.sql). */
+export async function saveHousehold(householdId: string, profile: HouseholdProfile, signedInAs: string = householdId): Promise<string | null> {
+  const userId = householdId;
   if (!supabase) return null;
   const db = supabase;
   try {
@@ -421,7 +426,15 @@ export async function saveHousehold(userId: string, profile: HouseholdProfile): 
     // the request without it, and the database would refuse it as if the person had no access.
     const { data: auth, error: authError } = await withTimeout(db.auth.getSession(), SAVE_TIMEOUT_MS, "Checking your sign-in");
     if (!auth.session) return authError && isAuthRetryableFetchError(authError) ? OFFLINE_SAVE_ERROR : "You're signed out. Sign in again to save your changes.";
-    if (auth.session.user.id !== userId) return "A different account is signed in, so these changes weren't saved.";
+    if (auth.session.user.id !== signedInAs) return "A different account is signed in, so these changes weren't saved.";
+    if (signedInAs !== householdId) {
+      // A shared household: members can only update the owner's existing row, never create one.
+      const { data, error, status } = await withTimeout(db.from("household_profiles").update({ profile: normalizeProfile(profile), updated_at: new Date().toISOString() }).eq("user_id", householdId).select("user_id").abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS)), SAVE_TIMEOUT_MS + 1000, "Saving");
+      if (error) console.error("Could not save shared household:", error.message);
+      if (error && status === 0) return OFFLINE_SAVE_ERROR;
+      if (error) return error.message;
+      return data?.length ? null : "You can't change this household anymore. Ask its owner for edit access.";
+    }
     // CHANGE 11: Normalize on write as well as on read, so each profile is upgraded the next
     // time its owner edits it.
     const { error, status } = await withTimeout(db.from("household_profiles").upsert({ user_id: userId, profile: normalizeProfile(profile), updated_at: new Date().toISOString() }).abortSignal(AbortSignal.timeout(SAVE_TIMEOUT_MS)), SAVE_TIMEOUT_MS + 1000, "Saving");

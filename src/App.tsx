@@ -45,7 +45,10 @@ import { BANDS, PLAN_TASKS, TASK_CATEGORIES, computeReadiness, isoDay, scoreGain
 import EvacuationMap, { type PickTarget } from "./EvacuationMap";
 import LocalFireMap from "./LocalFireMap";
 import MapBoundary from "./MapBoundary";
-import { getCaliforniaFires, type FireDetection } from "./lib/firms";
+import { KIND_LABEL, getCaliforniaFires, isThreat, type FireDetection } from "./lib/firms";
+import { ALERT_ACTIONS, forecastPage, getWeatherAlerts, type WeatherAlert } from "./lib/nwsAlerts";
+import { PERISHABLE, SOON_DAYS, daysUntil, expiringItems, normalizeExpiry } from "./lib/expiry";
+import { NOT_SET_UP, SharingContext, acceptInvite, captureInvite, clearPendingInvite, createInvite, inviteLink, myHouseholdPeople, myInvites, pendingInvite, removeMembership, revokeInvite, saveChoice, savedChoice, setPersonRole, sharedWithMe, useSharing, type Access, type HouseholdPerson, type Invite, type SharedHousehold } from "./lib/sharing";
 import { getIncidents, type Incident } from "./lib/calfire";
 import { aqiLevel, getAirQuality, type AirQuality } from "./lib/airQuality";
 import { getWind, groupFires, headlineFire, windEffect, LIGHT_WIND_MPH, type FireGroup, type WindEffect, type WindReading, type WindResult } from "./lib/wind";
@@ -84,7 +87,7 @@ function useAnimatedNumber(target: number) {
   return shown;
 }
 
-const COMMAND_KEYWORDS: Record<string, string> = { "My Household": "people pets vehicles contacts supplies kit", "Wildfire Risk": "map fires incidents", "Evacuation": "route map leave shelter", "Accessibility": "medical alerts medication caregiver", "Preparedness Plan": "tasks to do checklist", "Emergency Decision Game": "practice quiz", "AI Readiness Advisor": "ask chat question", "Progress": "score history", "Settings": "account language notifications privacy" };
+const COMMAND_KEYWORDS: Record<string, string> = { "My Household": "people pets vehicles contacts supplies kit", "Wildfire Risk": "map fires incidents", "Evacuation": "route map leave shelter", "Accessibility": "medical alerts medication caregiver", "Preparedness Plan": "tasks to do checklist", "Emergency Decision Game": "practice quiz", "AI Readiness Advisor": "ask chat question", "Progress": "score history", "Settings": "account language notifications privacy", "Leave Now": "evacuate go now leave checklist grab" };
 
 function App() {
   const route = useRoute();
@@ -96,6 +99,19 @@ function App() {
   const offlineRef = useRef<OfflinePlan | null>(null);
   const [blockedAt, setBlockedAt] = useState(0); // last time a change was refused while read-only
   const [loadAttempt, setLoadAttempt] = useState(0); // bumped to load the household again after reconnecting
+  // Shared households (lib/sharing.ts). `viewing` is someone else's household on screen (null: your
+  // own); everything that loads or saves the household uses `hid`, the owner's id.
+  const [viewing, setViewing] = useState<SharedHousehold | null>(null);
+  const viewingRef = useRef<SharedHousehold | null>(null);
+  viewingRef.current = viewing;
+  const hid = viewing?.ownerId ?? userId;
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
+  const [sharedList, setSharedList] = useState<SharedHousehold[]>([]);
+  const [sharedTick, setSharedTick] = useState(0);
+  const [shareNotice, setShareNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  useState(() => captureInvite()); // an ?invite= code in the address, kept until it's accepted
+  const choiceFor = useRef<string | undefined>(undefined); // account whose saved household choice was applied
   // Shown with the copy: the account's name, but never a session usable for server requests.
   const user = useMemo<CurrentUser>(() => session || !offlineCopy ? userFromSession(session) : offlineUser(offlineCopy.name), [session, offlineCopy]);
   const active = route.page ?? "Dashboard";
@@ -128,6 +144,7 @@ function App() {
   const pendingSave = useRef<{ userId: string; profile: HouseholdProfile } | null>(null);
   const updateHousehold = useCallback((change: (p: HouseholdProfile) => HouseholdProfile) => {
     if (offlineRef.current) { setBlockedAt(Date.now()); return; } // the device copy can't be changed
+    if (viewingRef.current?.role === "viewer") { setBlockedAt(Date.now()); return; } // shared with view-only access
     householdDirty.current = true; setHousehold(change);
   }, []);
 
@@ -154,7 +171,7 @@ function App() {
   // after a newer save and put the old caregiver address back.
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const queueSave = (id: string, profile: HouseholdProfile): Promise<string | null> => {
-    const run = saveQueue.current.then(() => saveHousehold(id, profile)).catch((e) => (e instanceof Error ? e.message : "Unexpected error"));
+    const run = saveQueue.current.then(() => saveHousehold(id, profile, userIdRef.current ?? id)).catch((e) => (e instanceof Error ? e.message : "Unexpected error"));
     saveQueue.current = run;
     return run;
   };
@@ -183,15 +200,16 @@ function App() {
   latestHousehold.current = household;
   const saveNow = async (): Promise<string | null> => {
     if (offlineRef.current) return "You're offline. Reconnect to make changes.";
-    if (!userId) return "Sign in to save your household.";
-    if (householdOwner.current !== userId) return "Your household hasn't loaded, so changes can't be saved. Refresh the page and try again.";
+    if (!userId || !hid) return "Sign in to save your household.";
+    if (viewingRef.current?.role === "viewer") return "You can view this household but not change it.";
+    if (householdOwner.current !== hid) return "Your household hasn't loaded, so changes can't be saved. Refresh the page and try again.";
     const profile = latestHousehold.current;
     pendingSave.current = null; setSaveState("saving");
-    const error = await queueSave(userId, profile);
-    if (householdOwner.current === userId) {
-      if (error && !pendingSave.current) pendingSave.current = { userId, profile };
+    const error = await queueSave(hid, profile);
+    if (householdOwner.current === hid) {
+      if (error && !pendingSave.current) pendingSave.current = { userId: hid, profile };
       if (error === OFFLINE_SAVE_ERROR) markNetworkFailure();
-      else if (!error) { markNetworkOk(); keepOfflineCopy(userId, profile); }
+      else if (!error) { markNetworkOk(); keepOfflineCopy(hid, profile); }
       setSaveError(error); setSaveState(error === OFFLINE_SAVE_ERROR ? "offline" : error ? "error" : "saved");
     }
     return error;
@@ -210,12 +228,12 @@ function App() {
 
   // Save household edits shortly after they happen (debounced so typing doesn't spam the database).
   useEffect(() => {
-    if (!householdDirty.current || !userId || householdOwner.current !== userId) return;
-    pendingSave.current = { userId, profile: household };
+    if (!householdDirty.current || !hid || householdOwner.current !== hid) return;
+    pendingSave.current = { userId: hid, profile: household }; // userId here is the household's id
     setSaveState("saving");
     const timer = window.setTimeout(flushHousehold, 600);
     return () => window.clearTimeout(timer);
-  }, [household, userId]);
+  }, [household, hid]);
 
   // A guest's changes to the sample household survive a refresh, in this tab only.
   useEffect(() => {
@@ -232,10 +250,11 @@ function App() {
   const userName = useRef(user.name);
   userName.current = user.name;
   /** Update the device copy after a successful load or save of this account's household. */
-  const keepOfflineCopy = (id: string, profile: HouseholdProfile) => { if (householdOwner.current === id) writeOfflinePlan(id, profile, userName.current); };
+  const keepOfflineCopy = (id: string, profile: HouseholdProfile) => { if (householdOwner.current === id && id === userIdRef.current) writeOfflinePlan(id, profile, userName.current); }; // your own household only
   /** Show the device copy, read-only. Nothing is saved, and the server isn't asked for anything with it. */
   const showOfflineCopy = (copy: OfflinePlan) => {
     markNetworkFailure();
+    viewingRef.current = null; setViewing(null); // the copy is always your own household
     const same = offlineRef.current?.userId === copy.userId && offlineRef.current.savedAt === copy.savedAt;
     offlineRef.current = same ? offlineRef.current : copy;
     householdOwner.current = undefined; householdDirty.current = false; pendingSave.current = null;
@@ -318,8 +337,15 @@ function App() {
   useEffect(() => {
     const signedOut = previousUserId.current && !userId;
     previousUserId.current = userId;
-    if (signedOut) { offlineRef.current = null; setOfflineCopy(null); showGuestHousehold(); setReady(true); navigate("/"); return; }
-    if (!userId) return;
+    if (signedOut) { offlineRef.current = null; setOfflineCopy(null); viewingRef.current = null; setViewing(null); choiceFor.current = undefined; showGuestHousehold(); setReady(true); navigate("/"); return; }
+    if (!userId || !hid) return;
+    // Open the household this account had open last time (someone else's, shared with them).
+    if (choiceFor.current !== userId) {
+      choiceFor.current = userId;
+      const choice = savedChoice(userId);
+      if (choice && choice.ownerId !== viewingRef.current?.ownerId && !offlineRef.current) { viewingRef.current = choice; setViewing(choice); return; }
+    }
+    const sharedNow = hid !== userId;
     // This account's device copy stays on screen (read-only) while its newest household loads.
     // Never show (or save) another account's household while this one loads.
     const shown = offlineRef.current?.userId === userId ? offlineRef.current : null;
@@ -336,8 +362,14 @@ function App() {
       else if (currentRoute().entry !== "app") navigate("/dashboard", { replace: true });
       else restoreScroll();
     };
-    Promise.all([withTimeout(loadProgress(userId), 12_000).catch(() => null), loadHousehold(userId)]).then(([saved, loaded]) => {
+    Promise.all([sharedNow ? Promise.resolve(null) : withTimeout(loadProgress(userId), 12_000).catch(() => null), loadHousehold(hid)]).then(([saved, loaded]) => {
       if (cancelled) return;
+      if (sharedNow && !loaded.error && !loaded.profile) {
+        // Not shared with this account anymore (or sharing was turned off): back to your own.
+        setShareNotice({ tone: "error", text: "That household isn't shared with you anymore, so your own household is shown." });
+        saveChoice(userId, null); viewingRef.current = null; setViewing(null);
+        return;
+      }
       // Server unreachable: show this account's device copy if there is one. A permission error
       // or a missing household is an answer from the server, not being offline.
       if (loaded.offline) { markNetworkFailure(); if (copy) { showOfflineCopy(copy); return; } }
@@ -354,14 +386,57 @@ function App() {
       }
       markNetworkOk();
       setSaveState("idle");
-      householdOwner.current = userId;
-      if (loaded.profile) keepOfflineCopy(userId, loaded.profile);
-      afterRecovery.current = saved && loaded.profile ? "app" : "setup";
+      householdOwner.current = hid;
+      if (loaded.profile) keepOfflineCopy(hid, loaded.profile);
+      afterRecovery.current = sharedNow || (saved && loaded.profile) ? "app" : "setup";
       // During password recovery, stay on the "set a new password" screen.
       if (!recovering.current) enter();
     });
     return () => { cancelled = true; };
-  }, [userId, loadAttempt]);
+  }, [userId, hid, loadAttempt]);
+
+  // ---- shared households ------------------------------------------------------------
+  /** Show someone's shared household, or your own (null). Pending edits are saved first. */
+  const openHousehold = (h: SharedHousehold | null) => {
+    if (!userId || offlineRef.current) return;
+    if ((h?.ownerId ?? null) === (viewingRef.current?.ownerId ?? null)) return;
+    void flushHousehold();
+    saveChoice(userId, h);
+    viewingRef.current = h; setViewing(h);
+    navigate("/dashboard");
+  };
+  // The list of households shared with this account; it also corrects a stale saved choice.
+  useEffect(() => {
+    if (!userId || offlineCopy || !supabase) { setSharedList([]); return; }
+    let cancelled = false;
+    sharedWithMe().then((list) => {
+      if (cancelled) return;
+      setSharedList(list);
+      const v = viewingRef.current;
+      const now = v && list.find((x) => x.ownerId === v.ownerId);
+      if (now && (now.role !== v.role || now.ownerName !== v.ownerName)) { saveChoice(userId, now); viewingRef.current = now; setViewing(now); }
+    }, () => { if (!cancelled) setSharedList([]); });
+    return () => { cancelled = true; };
+  }, [userId, offlineCopy, sharedTick]);
+  // Accept an invite link once signed in (sign in first if needed).
+  const accepting = useRef(false);
+  useEffect(() => {
+    if (!sessionChecked || offlineCopy || !supabase || accepting.current) return;
+    const code = pendingInvite();
+    if (!code) return;
+    if (!userId) { if (currentRoute().entry !== "auth") navigate("/signin", { replace: true }); return; }
+    if (!ready) return;
+    accepting.current = true;
+    acceptInvite(code).then((h) => {
+      clearPendingInvite();
+      setShareNotice({ tone: "ok", text: t(h.role === "editor" ? "You joined {name}'s household. You can view and edit its plan." : "You joined {name}'s household. You can view its plan.", { name: h.ownerName || t("their") }) });
+      setSharedTick((n) => n + 1);
+      openHousehold(h);
+    }, (e: unknown) => {
+      clearPendingInvite();
+      setShareNotice({ tone: "error", text: e instanceof Error ? e.message : "Couldn't accept the invite." });
+    }).finally(() => { accepting.current = false; });
+  }, [sessionChecked, userId, ready, offlineCopy]);
 
   const signOut = async () => {
     const unsavedOffline = !offlineRef.current && saveState === "offline" && !!pendingSave.current;
@@ -370,7 +445,7 @@ function App() {
     // The device copy goes first, so even if signing out stalls, reopening the app can't show it.
     removeOfflinePlan();
     await signOutOnDevice();
-    offlineRef.current = null; setOfflineCopy(null); setSession(null);
+    offlineRef.current = null; setOfflineCopy(null); viewingRef.current = null; setViewing(null); choiceFor.current = undefined; setSession(null);
     showGuestHousehold(); navigate("/");
   };
 
@@ -428,6 +503,7 @@ function App() {
 
   const commands: Command[] = [
     ...PAGES.map(([page, icon]): Command => ({ id: pathForPage(page).slice(1), label: page, icon, group: "Screens", keywords: COMMAND_KEYWORDS[page], run: () => go(page) })),
+    { id: "leave", label: "Leave now: evacuation checklist", icon: "route", group: "Screens", keywords: COMMAND_KEYWORDS["Leave Now"], run: () => go("Leave Now") },
     { id: "emergency-plan", label: "Your household's emergency plan", icon: "file", group: "Screens", keywords: "report print share", run: () => go("Preparedness Report") },
     { id: "theme", label: theme === "night" ? "Switch to day" : "Switch to night", icon: theme === "night" ? "sun" : "moon", group: "Actions", keywords: "theme dark light", run: () => toggleTheme(document.querySelector(".theme-toggle")) },
     { id: "fire", label: fireEffects ? "Turn fire effects off" : "Turn fire effects on", icon: "flame", group: "Actions", keywords: "animation motion", run: () => setFireEffects(!fireEffects) },
@@ -442,15 +518,16 @@ function App() {
   const readinessContext = { readiness, score, setTaskDone, go, planTab, setPlanTab };
   const offlineContext = { readOnly: !!offlineCopy, savedAt: offlineCopy?.savedAt ?? null, blocked: () => setBlockedAt(Date.now()), leaveCopy: leaveOfflineCopy,
     saveCopyNow: () => { if (userId && !offlineRef.current && (saveState === "saved" || saveState === "idle")) keepOfflineCopy(userId, latestHousehold.current); } };
-  const withContext = (content: ReactNode) => <OfflineContext.Provider value={offlineContext}><CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider></OfflineContext.Provider>;
+  const sharingContext = { viewing, shared: sharedList, open: openHousehold, refresh: () => setSharedTick((n) => n + 1) };
+  const withContext = (content: ReactNode) => <SharingContext.Provider value={sharingContext}><OfflineContext.Provider value={offlineContext}><CurrentUserContext.Provider value={user}><HouseholdContext.Provider value={householdContext}><ReadinessContext.Provider value={readinessContext}>{content}</ReadinessContext.Provider></HouseholdContext.Provider></CurrentUserContext.Provider></OfflineContext.Provider></SharingContext.Provider>;
 
   if (resetting) return <ResetPassword email={user.email} onDone={() => { recovering.current = false; setResetting(false); navigate(userId ? (afterRecovery.current === "setup" ? "/setup" : "/dashboard") : "/", { replace: true }); }}/>;
   if (route.entry === "landing") return <><Landing signedIn={!!userId} onStart={() => userId ? navigate("/setup") : openAuth("signup")} onSignIn={() => userId ? navigate("/dashboard") : openAuth("signin")} onExplore={() => navigate("/dashboard")}/>{commandMenu}</>;
-  if (route.entry === "auth") return <Auth initialMode={route.authMode} onBack={() => navigate("/")} onGuest={() => navigate("/dashboard")}/>;
+  if (route.entry === "auth") return <>{pendingInvite() && <p className="invite-note" role="status"><Icon name="users" size={16}/> {t("Sign in, or create an account, to open the household plan you were invited to.")}</p>}<Auth initialMode={route.authMode} onBack={() => navigate("/")} onGuest={() => navigate("/dashboard")}/></>;
   if (route.entry === "setup") return withContext(<HouseholdSetup onComplete={finishSetup}/>);
 
   return withContext(<div className="app">
-    {!offlineCopy && <AlertPointSync/>}
+    {!offlineCopy && !viewing && <AlertPointSync/>}
     <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
       <button type="button" className="brand" onClick={() => go("Dashboard")} aria-label={t("ReadyCA dashboard")}><BrandMark/><span><b>ReadyCA</b><small>{t("WILDFIRE READINESS")}</small></span></button>
       <SidebarNav active={active} onGo={go}/>
@@ -468,6 +545,7 @@ function App() {
         <button className="location" onClick={() => go("Settings")} aria-label={t("Change preparedness location")}><Icon name="pin"/><div><small>{t("PREPAREDNESS LOCATION")}</small><b>{locationShort(household)}</b></div><Icon name="chevron" size={14}/></button>
         <div className="header-actions">
           <LocalStatusBadge onClick={() => go("Wildfire Risk")}/>
+          <button type="button" className={`leave-button ${active === "Leave Now" ? "is-open" : ""}`} onClick={() => go("Leave Now")} aria-label={t("Leave now: evacuation checklist")}><Icon name="route" size={16}/><span>{t("Leave now")}</span></button>
           <button type="button" className="command-button" onClick={() => setCommandOpen(true)} aria-label={t("Search screens and actions")}><Icon name="search" size={16}/><span>{t("Search")}</span><kbd>{SHORTCUT}</kbd></button>
           <LanguageSelect/>
           <ThemeToggle/>
@@ -482,6 +560,7 @@ function App() {
       </header>
 
       <OfflineBanner blockedAt={blockedAt} go={go}/>
+      <SharedBanner blockedAt={blockedAt} notice={shareNotice} onDismiss={() => setShareNotice(null)}/>
       <main>{!ready ? <PageSkeleton/> : <>
         <ZoneBanner go={go}/>
         {active === "Dashboard" && <Dashboard openScore={() => setScoreOpen(true)} guide={!user.signedIn && saveState === "local" && <GuestGuide onGo={go} onSignUp={() => openAuth("signup")} onReset={showGuestHousehold}/>}/>}
@@ -493,6 +572,7 @@ function App() {
         {active === "Progress" && <Progress/>}
         {active === "Preparedness Plan" && <PreparednessPlan score={score}/>}
         {active === "Accessibility" && <Accessibility onSignIn={() => openAuth("signin")}/>}
+        {active === "Leave Now" && <LeaveNow/>}
         {active === "Settings" && <Settings onSignIn={() => openAuth("signin")} onSignOut={signOut} userId={userId} onDeleteAccount={deleteAccount}/>}
       </>}</main>
     </div>
@@ -586,7 +666,7 @@ function RiskMap({ go }: { go:(n:string)=>void }) {
   return <div><PageTitle kicker="LIVE SITUATIONAL AWARENESS" title="Wildfire Risk" copy="Monitor local incidents, evacuation zones, shelters, and road conditions."/>
     <div className="map-layout"><section className="card map-panel"><OnlineOnly what="The live fire map"><FireMap/></OnlineOnly><div className="map-disclaimer"><Icon name="shield"/> Emergency information can change rapidly. Always follow official evacuation orders and instructions from local authorities.</div></section>
     <LiveFirePanel go={go}/></div>
-    <div className="risk-extra"><EvacZoneCard go={go}/><IncidentsCard/><AirQualityCard/><WindCard/></div>
+    <div className="risk-extra"><FireWeatherCard/><EvacZoneCard go={go}/><IncidentsCard/><AirQualityCard/><WindCard/></div>
     <FireHistoryPanel/>
   </div>;
 }
@@ -630,7 +710,7 @@ function LiveFirePanel({ go }: { go: (n: string) => void }) {
       {ranked.length > 0 && at && <div className="nearest-fires"><b>{t("Nearest detections")}</b><ol>{ranked.slice(0, 5).map((r) => <li key={r.f.id}>
         <span className={`nf-dist ${r.miles <= s.radius ? "in" : ""}`}>{Math.round(r.miles)} mi</span>
         <div><b>{t(directionTo(at, [r.f.latitude, r.f.longitude]))}{r.f.nearest ? t(" near {place}", { place: r.f.nearest.name }) : ""}</b>
-          <small>{r.f.acquiredAt ? t("Seen {when}", { when: timeAgo(r.f.acquiredAt, t) }) : t("Time not reported")}{r.f.confidence != null ? ` · ${t("{n}% confidence", { n: r.f.confidence })}` : ""}</small></div>
+          <small>{r.f.acquiredAt ? t("Seen {when}", { when: timeAgo(r.f.acquiredAt, t) }) : t("Time not reported")}{r.f.confidence != null ? ` · ${t("{n}% confidence", { n: r.f.confidence })}` : r.f.confidenceLevel ? ` · ${t(`${r.f.confidenceLevel[0].toUpperCase()}${r.f.confidenceLevel.slice(1)} confidence`)}` : ""}</small></div>
       </li>)}</ol></div>}
       {"approximate" in s && s.approximate && <p className="live-note"><Icon name="pin" size={14}/> {t("Distances are from the center of your city.")} <button type="button" className="text-button" onClick={() => go("Evacuation")}>{t("Pin your exact home")}</button></p>}
       {"retrievedAt" in s && s.retrievedAt && <p className="live-note"><Icon name="clock" size={14}/> {t("Updated {when}", { when: timeAgo(s.retrievedAt, t) })}</p>}
@@ -668,6 +748,7 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
   const { go } = useReadiness();
   const online = useOnline();
   const { readOnly } = useOffline();
+  const { viewing, open } = useSharing();
   const [confirm, setConfirm] = useState<CheckinStatus | null>(null);
   const [sending, setSending] = useState(false);
   const busy = useRef(false);
@@ -689,7 +770,8 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
   return <section className="card checkin-card no-print">
     <div className="card-heading"><div><span className="kicker">CHECK IN</span><h3>Let your people know you're OK</h3>
       <p>{people.length ? `One tap emails ${people.length === 1 ? "1 person" : `${people.length} people`}: ${people.map((p) => `${p.name} (${p.role})`).join(", ")}.` : "Emails go to your caregivers and to contacts with an email address."}</p></div></div>
-    {!online || readOnly ? <div className="settings-inline"><div><b>Check-ins need an internet connection</b><small>Call or text your people instead. You can send a check-in once you reconnect.</small></div></div>
+    {viewing ? <div className="settings-inline"><div><b>Check-ins go out from your own household</b><small>They email the people in your household, not {viewing.ownerName}'s. Call or text them, or switch back to send one.</small></div><Button variant="secondary" onClick={() => open(null)}>My household</Button></div>
+      : !online || readOnly ? <div className="settings-inline"><div><b>Check-ins need an internet connection</b><small>Call or text your people instead. You can send a check-in once you reconnect.</small></div></div>
       : !user.signedIn ? <div className="settings-inline"><div><b>Sign in to send check-ins</b><small>Check-ins go to the people in your saved household.</small></div><Button variant="secondary" onClick={onSignIn}>Sign in</Button></div>
       : !people.length ? <div className="settings-inline"><div><b>No one to email yet</b><small>Add a caregiver's email, or a contact with an email address.</small></div><div className="checkin-setup"><Button variant="secondary" onClick={() => go("Accessibility")}>Add a caregiver</Button><Button variant="ghost" onClick={() => go("My Household")}>Add a contact</Button></div></div>
       : confirm ? <div className="checkin-confirm" role="group" aria-label="Confirm check-in"><b>Send “{label(confirm)}” to {people.length === 1 ? "1 person" : `${people.length} people`}?</b>
@@ -698,6 +780,134 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
     <div role="status" aria-live="polite">{result && <p className={`settings-note ${result.tone === "error" ? "error" : ""}`}><Icon name={result.tone === "error" ? "close" : "check"} size={14}/> {result.text}</p>}</div>
     <p className="live-note">ReadyCA check-ins are not emergency alerts. Call 911 in an emergency.</p>
   </section>;
+}
+
+// ---- Leave now: one ordered checklist for when it's time to evacuate ----
+// Built from the household's own data (people, pets, medications, equipment, where supplies are)
+// so it works offline from the device copy too. Ticks are kept on this device for 12 hours, so a
+// reload or a dropped connection mid-evacuation doesn't lose them. Home-protection steps follow
+// CAL FIRE's "Ready, Set, Go!" guidance.
+type LeaveTime = 5 | 15 | 30;
+type LeaveStep = { id: string; group: "people" | "grab" | "more" | "home"; text: string; detail?: string; min: LeaveTime };
+const LEAVE_KEY = "readyca-leave-now";
+const LEAVE_GROUPS: [LeaveStep["group"], string][] = [["people", "Everyone out"], ["grab", "Grab these"], ["more", "If you have a few more minutes"], ["home", "Protect your home, only if there's time"]];
+const HOME_STEPS = [
+  "Close all windows and doors, but leave them unlocked.",
+  "Shut off gas at the meter and turn off pilot lights.",
+  "Turn off air conditioning and fans so they don't pull in smoke and embers.",
+  "Move furniture that can burn away from windows and doors, to the middle of rooms.",
+  "Take down curtains and shades that can burn; close metal shutters.",
+  "Bring patio furniture, doormats, and trash cans inside.",
+  "Connect garden hoses to outside faucets. Don't leave sprinklers or water running.",
+  "Leave lights on so firefighters can see your house in the smoke.",
+  "Unplug the automatic garage door opener so the door can be opened by hand.",
+];
+
+function readLeave(): { time: LeaveTime | null; done: string[] } {
+  try {
+    const v = JSON.parse(localStorage.getItem(LEAVE_KEY) ?? "null");
+    if (v && Date.now() - v.at < 12 * 3_600_000 && Array.isArray(v.done)) return { time: [5, 15, 30].includes(v.time) ? v.time : null, done: v.done.filter((x: unknown) => typeof x === "string") };
+  } catch { /* unreadable: start fresh */ }
+  return { time: null, done: [] };
+}
+
+function leaveSteps(p: HouseholdProfile, ownerName: string): LeaveStep[] {
+  const out: LeaveStep[] = [];
+  const res = (name: string) => p.resources[name];
+  const where = (name: string) => { const r = res(name); return r && r.status !== "missing" && r.location.trim() ? `Kept: ${r.location.trim()}` : undefined; };
+  const people = [{ id: OWNER_ID, name: ownerName || "You", type: p.owner.type, supportNeeds: p.owner.supportNeeds }, ...p.members];
+  for (const m of people) {
+    const a = personAccess(p.access, m.id);
+    const helper = a.helper && (people.find((x) => x.id === a.helper)?.name ?? a.helper);
+    const needs = [m.supportNeeds.trim(), helper ? `${helper} helps` : ""].filter(Boolean).join(" · ");
+    out.push({ id: `person-${m.id}`, group: "people", min: 5, text: m.id === OWNER_ID ? `${ownerName || "You"}: shoes on, ready to go` : `${m.name}: ready to go`, detail: needs || undefined });
+  }
+  for (const pet of p.pets) out.push({ id: `pet-${pet.id}`, group: "people", min: 5, text: `${pet.name} (${pet.species.toLowerCase()})${pet.checks.carrier ? ", in the carrier" : ", on a leash or in a carrier"}` });
+  const meds = [...p.access.medications].sort((a, b) => Number(b.critical) - Number(a.critical));
+  if (meds.length) out.push({ id: "meds", group: "grab", min: 5, text: `Medications: ${meds.map((m) => m.name || "unnamed").join(", ")}`, detail: [meds.some((m) => m.refrigerate) ? "Some need a cooler" : "", meds.some((m) => m.critical) ? "Critical ones first" : ""].filter(Boolean).join(" · ") || undefined });
+  out.push({ id: "basics", group: "grab", min: 5, text: "Phone, charger, keys, wallet, and glasses" });
+  if (res("N95 masks")?.status !== "missing") out.push({ id: "n95", group: "grab", min: 5, text: "N95 masks for everyone", detail: where("N95 masks") });
+  out.push({ id: "kit", group: "grab", min: 15, text: "Go-bag (72-hour emergency kit)", detail: where("72-hour emergency kit") });
+  for (const d of p.access.devices) out.push({ id: `device-${d.id}`, group: "grab", min: 15, text: `${d.name || d.kind}${d.portable ? "" : " (if it can come)"}`, detail: [d.location.trim() ? `Kept: ${d.location.trim()}` : "", d.powered ? "Bring its charger or batteries" : ""].filter(Boolean).join(" · ") || undefined });
+  out.push({ id: "water", group: "more", min: 15, text: "Water and snacks", detail: where("Water storage") });
+  out.push({ id: "docs", group: "more", min: 15, text: "ID, insurance, and medical papers", detail: where("Identification copies") ?? where("Insurance documents") ?? where("Medical information") });
+  out.push({ id: "power", group: "more", min: 15, text: "Power banks and car charger", detail: where("Power banks") });
+  out.push({ id: "photos", group: "more", min: 30, text: "Irreplaceable photos, keepsakes, and a change of clothes" });
+  HOME_STEPS.forEach((text, i) => out.push({ id: `home-${i}`, group: "home", min: 30, text }));
+  return out;
+}
+
+function LeaveNow() {
+  const user = useCurrentUser();
+  const { profile } = useHousehold();
+  const { go } = useReadiness();
+  const online = useOnline();
+  const { t, tn } = useI18n();
+  const [state, setState] = useState(readLeave);
+  const save = (next: { time: LeaveTime | null; done: string[] }) => { setState(next); try { localStorage.setItem(LEAVE_KEY, JSON.stringify({ ...next, at: Date.now() })); } catch { /* storage unavailable: ticks last for this visit */ } };
+  const { viewing } = useSharing();
+  const all = useMemo(() => leaveSteps(profile, viewing ? viewing.ownerName : user.signedIn ? user.firstName : ""), [profile, user, viewing]);
+  const steps = state.time ? all.filter((s) => s.min <= state.time!) : [];
+  const done = steps.filter((s) => state.done.includes(s.id)).length;
+  const toggle = (id: string) => save({ ...state, done: state.done.includes(id) ? state.done.filter((x) => x !== id) : [...state.done, id] });
+  const plan = savedEvacPlans(profile.evacuation)[0] ?? null;
+  const home = profile.evacuation.home;
+  const contacts = profile.contacts.filter((c) => c.detail.trim());
+  const phone = (s: string) => { const d = s.replace(/[^\d+]/g, ""); return d.replace(/\D/g, "").length >= 7 ? d : null; };
+
+  return <div className="leave-page">
+    <section className="leave-hero">
+      <span className="kicker">{t("LEAVE NOW")}</span>
+      <h1>{t("Time to go")}</h1>
+      <p><b>{t("If you're told to evacuate, leave right away. Don't wait to finish this list.")}</b> {t("Call 911 if you're in danger.")}</p>
+      <div className="leave-time" role="radiogroup" aria-label={t("How much time do you have?")}>
+        <span>{t("How much time do you have?")}</span>
+        {([5, 15, 30] as LeaveTime[]).map((m) => <button type="button" key={m} role="radio" aria-checked={state.time === m} className={state.time === m ? "active" : ""} onClick={() => save({ ...state, time: m })}>
+          <b>{m === 30 ? t("30+ min") : t("{n} min", { n: m })}</b><small>{t(m === 5 ? "Go now" : m === 15 ? "Grab the essentials" : "Prepare the house too")}</small>
+        </button>)}
+      </div>
+    </section>
+
+    <div className="leave-grid">
+      <section className="card leave-list" aria-labelledby="leave-list-title">
+        <div className="card-heading"><div><h2 id="leave-list-title">{t("Your checklist")}</h2>{state.time && <p>{t("{done} of {total} done", { done, total: steps.length })}</p>}</div>
+          {state.done.length > 0 && <button type="button" className="text-button" onClick={() => save({ time: state.time, done: [] })}>{t("Start over")}</button>}</div>
+        {state.time && <div className="progress leave-progress" aria-hidden="true"><i style={{ width: `${steps.length ? (done / steps.length) * 100 : 0}%` }}/></div>}
+        {!state.time ? <p className="leave-pick"><Icon name="clock" size={16}/> {t("Choose how much time you have. The list shows only what fits.")}</p>
+          : LEAVE_GROUPS.map(([g, title]) => {
+            const items = steps.filter((s) => s.group === g);
+            if (!items.length) return null;
+            return <fieldset key={g} className="leave-group"><legend>{t(title)}</legend>
+              {items.map((s) => <label key={s.id} className={`leave-step ${state.done.includes(s.id) ? "done" : ""}`}>
+                <input type="checkbox" checked={state.done.includes(s.id)} onChange={() => toggle(s.id)}/>
+                <span className="leave-box" aria-hidden="true"><Icon name="check" size={14}/></span>
+                <span><b>{t(s.text)}</b>{s.detail && <small>{s.detail}</small>}</span>
+              </label>)}
+            </fieldset>;
+          })}
+        {state.time && done === steps.length && steps.length > 0 && <p className="leave-ready" role="status"><Icon name="check" size={16}/> {t("Everything's done. Leave now and tell your people.")}</p>}
+      </section>
+
+      <aside className="leave-side">
+        <section className="card leave-where">
+          <h2>{t("Where you're going")}</h2>
+          {plan?.destination ? <>
+            <p className="leave-dest"><Icon name="pin" size={16}/><span><b>{plan.destination.label.split(",")[0]}</b>{plan.primary && <small>{t("{miles} mi", { miles: plan.primary.miles })}{plan.primary.roads.length ? ` · ${t("via {roads}", { roads: plan.primary.roads.slice(0, 3).join(", ") })}` : ""}</small>}</span></p>
+            <div className="leave-buttons">
+              <Button icon="route" variant="secondary" onClick={() => go("Evacuation")}>{t("Routes and directions")}</Button>
+              {online && home && <a className="btn btn-ghost" href={directionsUrl(home, plan.destination, plan.primary?.via ?? null)} target="_blank" rel="noreferrer">{t("Open in Google Maps")} ↗</a>}
+            </div>
+          </> : <p className="live-note">{t("No destination saved yet.")} <button type="button" className="link-button" onClick={() => go("Evacuation")}>{t("Plan your route")}</button></p>}
+          <p className="leave-meet"><Icon name="users" size={16}/><span><small>{t("Meeting point if you get separated")}</small><b>{profile.meetingPoint.trim() || t("Not set yet")}</b></span></p>
+        </section>
+        <CheckInCard onSignIn={() => navigate("/signin")}/>
+        {contacts.length > 0 && <section className="card leave-contacts"><h2>{t("Call your contacts")}</h2>
+          <ul>{contacts.map((c) => { const tel = phone(c.detail); return <li key={c.id}><span><b>{c.name}</b><small>{t(c.kind)}</small></span>{tel ? <a className="btn btn-secondary" href={`tel:${tel}`}><Icon name="phone" size={15}/> {c.detail}</a> : <span className="leave-detail">{c.detail}</span>}</li>; })}</ul>
+        </section>}
+        <p className="leave-911"><a href="tel:911" className="btn btn-danger"><Icon name="phone" size={16}/> {t("Call 911")}</a> {t("Check official orders at protect.genasys.com.")}</p>
+      </aside>
+    </div>
+  </div>;
 }
 
 // ---- evacuation planning -------------------------------------------------------
@@ -1188,6 +1398,96 @@ function AlertPointSync() {
   return null;
 }
 
+// ---- fire weather: National Weather Service alerts in force at home ----
+type FireWeather = { state: "loading" } | { state: "no-location" } | { state: "error"; offline: boolean } | { state: "ok"; alerts: WeatherAlert[]; other: number; retrievedAt: string; at: [number, number] };
+function useFireWeather(): FireWeather {
+  const { profile } = useHousehold();
+  const home = useHomePlace(profile);
+  const online = useBrowserOnline();
+  const appOnline = useOnline();
+  const [state, setState] = useState<FireWeather>({ state: "loading" });
+  const [tick, setTick] = useState(0);
+  const lat = home.place?.lat, lng = home.place?.lng;
+  useEffect(() => { const timer = window.setInterval(() => setTick((n) => n + 1), 10 * 60_000); return () => window.clearInterval(timer); }, []);
+  useEffect(() => {
+    if (lat == null || lng == null) return;
+    if (!online) { setState({ state: "error", offline: true }); return; }
+    let cancelled = false;
+    setState((s) => (s.state === "ok" && s.at[0] === lat && s.at[1] === lng ? s : { state: "loading" }));
+    getWeatherAlerts(lat, lng).then(
+      (r) => { if (!cancelled) setState({ state: "ok", ...r, at: [lat, lng] }); },
+      () => { if (!cancelled) setState({ state: "error", offline: !isOnline() }); },
+    );
+    return () => { cancelled = true; };
+  }, [lat, lng, online, appOnline, tick]);
+  if (lat == null || lng == null) return home.loading ? { state: "loading" } : { state: "no-location" };
+  return state;
+}
+
+const alertWhen = (a: WeatherAlert, t: (s: string, v?: Record<string, string | number>) => string) => {
+  const fmt = (iso: string) => new Date(iso).toLocaleString(activeLocale, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const now = Date.now();
+  if (a.starts && Date.parse(a.starts) > now) return a.ends ? t("From {start} until {end}", { start: fmt(a.starts), end: fmt(a.ends) }) : t("From {start}", { start: fmt(a.starts) });
+  return a.ends ? t("Until {end}", { end: fmt(a.ends) }) : t("In effect now");
+};
+const LEVEL_LABEL = { warning: "Warning", watch: "Watch", advisory: "Advisory" } as const;
+
+/** Dashboard: shown only while a fire weather, wind, or emergency alert is in force at home. */
+function FireWeatherBanner() {
+  const w = useFireWeather();
+  const { go } = useReadiness();
+  const { t } = useI18n();
+  const [more, setMore] = useState(false);
+  if (w.state !== "ok") return null;
+  const top = w.alerts.find((a) => a.group === "emergency" || a.group === "fire" || (a.group === "wind" && a.level !== "advisory"));
+  if (!top) return null;
+  const actions = ALERT_ACTIONS[top.group];
+  const others = w.alerts.length - 1;
+  return <section className={`card wx-banner wx-${top.level} wx-${top.group}`} role="alert" aria-labelledby="wx-banner-title">
+    <span className="wx-icon"><Icon name={top.group === "wind" ? "wind" : top.group === "emergency" ? "bell" : "flame"}/></span>
+    <div className="wx-body">
+      <small className="kicker">{t("NATIONAL WEATHER SERVICE")} · {t(LEVEL_LABEL[top.level]).toUpperCase()}</small>
+      <h2 id="wx-banner-title">{t(top.event)} <span>{alertWhen(top, t)}</span></h2>
+      <p>{t(top.group === "fire" ? "Weather that lets fires start easily and spread fast is expected near your home." : top.group === "wind" ? "Strong winds are expected near your home. Fires spread fast in wind, and power may be shut off." : "An emergency message was issued for your area.")}</p>
+      <ul className="wx-actions">{(more ? actions : actions.slice(0, 3)).map((a) => <li key={a}><Icon name="check" size={14}/>{t(a)}</li>)}</ul>
+      {actions.length > 3 && <button type="button" className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>{more ? t("Show fewer") : t("Show all {n} steps", { n: actions.length })}</button>}
+      <div className="wx-buttons">
+        <Button icon="route" onClick={() => go("Leave Now")}>Open Leave now checklist</Button>
+        <Button variant="secondary" onClick={() => go("Wildfire Risk#weather")}>{others > 0 ? t("All alerts ({n})", { n: others + 1 }) : t("Alert details")}</Button>
+      </div>
+    </div>
+  </section>;
+}
+
+/** Wildfire Risk page: every fire-related alert at home, or that there are none. */
+function FireWeatherCard() {
+  const w = useFireWeather();
+  const { go } = useReadiness();
+  const { t, tn } = useI18n();
+  let body: ReactNode;
+  if (w.state === "no-location") body = <><p className="live-note">{t("Set your location to see weather alerts for your home.")}</p><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button></>;
+  else if (w.state === "loading") body = <p className="live-note" role="status"><Icon name="clock" size={14}/> {t("Loading weather alerts…")}</p>;
+  else if (w.state === "error") body = <p className="live-note" role="status"><Icon name="close" size={14}/> {w.offline ? <><b>{t("Unavailable offline.")}</b> {t("Weather alerts load when you reconnect.")}</> : <>{t("Weather alerts couldn't be loaded.")} <a href="https://www.weather.gov/" target="_blank" rel="noreferrer">{t("Check the National Weather Service")}</a></>}</p>;
+  else body = <>
+    {w.alerts.length ? <ul className="wx-list">{w.alerts.map((a) => <li key={a.id} className={`wx-item wx-${a.level}`}>
+      <div className="wx-item-head"><span className={`wx-chip wx-${a.level}`}>{t(LEVEL_LABEL[a.level])}</span><b>{t(a.event)}</b></div>
+      <small>{alertWhen(a, t)}{a.sender ? ` · ${a.sender}` : ""}</small>
+      <details><summary>{t("What to do")}</summary>
+        <ul className="wx-actions">{ALERT_ACTIONS[a.group].map((x) => <li key={x}><Icon name="check" size={13}/>{t(x)}</li>)}</ul>
+        {a.instruction && <p className="wx-official"><b>{t("From the National Weather Service:")}</b> {a.instruction}</p>}
+        {a.description && <p className="wx-desc">{a.description}</p>}
+      </details>
+    </li>)}</ul>
+    : <p className="live-note safe-note"><Icon name="check" size={14}/> {t("No fire weather, wind, smoke, or heat alerts for your home right now.")}</p>}
+    {w.other > 0 && <p className="live-note">{tn(w.other, "{n} other weather alert (not fire-related) is in effect.", "{n} other weather alerts (not fire-related) are in effect.")}</p>}
+    <a className="live-link" href={forecastPage(w.at[0], w.at[1])} target="_blank" rel="noreferrer">{t("Forecast and all alerts at weather.gov")} ↗</a>
+  </>;
+  return <section className="card live-card wx-card" id="weather">
+    <div className="card-heading"><div><span className="kicker">{t("NATIONAL WEATHER SERVICE")}</span><h2>{t("Fire weather alerts")}</h2></div>{w.state === "ok" && <span className="updated">{t("Updated {ago}", { ago: timeAgo(w.retrievedAt, t) })}</span>}</div>
+    {body}
+  </section>;
+}
+
 // Live NASA FIRMS detections for California, shared between the dashboard, planner, and report.
 // Offline, nothing loads and error is OFFLINE: earlier results are never shown as current.
 function useFires() {
@@ -1195,14 +1495,17 @@ function useFires() {
   // wording of a failure depends on whether the app thinks it's offline.
   const appOnline = useOnline();
   const online = useBrowserOnline();
-  const [state, setState] = useState<{ fires: FireDetection[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ fires: [], retrievedAt: null, error: null, loading: true });
+  // `fires` holds only detections that could be a threat (see isThreat), so every badge, count, and
+  // alert built on it ignores planned burns, contained fires, and steady industrial heat. Those
+  // are in `heat`, for maps that show them in a quieter style.
+  const [state, setState] = useState<{ fires: FireDetection[]; heat: FireDetection[]; retrievedAt: string | null; error: string | null; loading: boolean }>({ fires: [], heat: [], retrievedAt: null, error: null, loading: true });
   useEffect(() => {
-    if (!online) { setState({ fires: [], retrievedAt: null, error: OFFLINE, loading: false }); return; }
+    if (!online) { setState({ fires: [], heat: [], retrievedAt: null, error: OFFLINE, loading: false }); return; }
     setState((s) => (s.error === OFFLINE ? { ...s, error: null, loading: true } : s));
     let cancelled = false;
     getCaliforniaFires().then(
-      (r) => { if (!cancelled) setState({ fires: r.detections, retrievedAt: r.retrievedAt, error: null, loading: false }); },
-      (e: unknown) => { if (!cancelled) setState({ fires: [], retrievedAt: null, error: !isOnline() ? OFFLINE : e instanceof Error ? e.message : "Fire data is unavailable.", loading: false }); },
+      (r) => { if (!cancelled) setState({ fires: r.detections.filter(isThreat), heat: r.detections.filter((d) => !isThreat(d)), retrievedAt: r.retrievedAt, error: null, loading: false }); },
+      (e: unknown) => { if (!cancelled) setState({ fires: [], heat: [], retrievedAt: null, error: !isOnline() ? OFFLINE : e instanceof Error ? e.message : "Fire data is unavailable.", loading: false }); },
     );
     return () => { cancelled = true; };
   }, [online, appOnline]);
@@ -1564,7 +1867,7 @@ const NEARBY_MILES = 50;
 function LocalOverview({ go }: { go:(n:string)=>void }) {
   const { profile } = useHousehold();
   const home = useHomePlace(profile);
-  const { fires, retrievedAt, error, loading } = useFires();
+  const { fires, heat, retrievedAt, error, loading } = useFires();
   const savedPlans = savedEvacPlans(profile.evacuation);
   const savedPlan = savedPlans[0] ?? null;
   const at: [number, number] | null = home.place ? [home.place.lat, home.place.lng] : null;
@@ -1572,6 +1875,7 @@ function LocalOverview({ go }: { go:(n:string)=>void }) {
   const ranked = at ? fires.map((f) => ({ f, miles: milesBetween(at, [f.latitude, f.longitude]) })).sort((a, b) => a.miles - b.miles) : [];
   const nearest = ranked[0];
   const nearby = ranked.filter((r) => r.miles <= NEARBY_MILES).length;
+  const nearbyHeat = at ? heat.filter((f) => milesBetween(at, [f.latitude, f.longitude]) <= NEARBY_MILES).length : 0;
   const pending = loading || (!at && home.loading);
   const { t, tn } = useI18n();
   const durationMin = savedPlan?.primary ? Math.max(1, savedPlan.primary.minutes) : 0;
@@ -1579,13 +1883,14 @@ function LocalOverview({ go }: { go:(n:string)=>void }) {
     <div className="card-heading"><div><span className="kicker">{t("AROUND YOUR LOCATION")}</span><h2>{t("Local wildfire overview")}</h2></div><span className="updated">{retrievedAt ? t("Updated {ago}", { ago: timeAgo(retrievedAt, t) }) : t(error === OFFLINE ? "Unavailable offline" : loading ? "Loading…" : "Not available")}</span></div>
     {error === OFFLINE ? <div className="local-map local-map-empty"><b>{t("Map and live fire detections are unavailable offline.")}</b>{savedPlan && <Button variant="secondary" icon="route" onClick={() => go("Evacuation")}>Open saved routes</Button>}</div>
     : home.place
-      ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={savedPlan?.destination ?? null} route={savedPlan?.primary ?? null} fires={fires} radiusMiles={NEARBY_MILES}/></MapBoundary>
+      ? <MapBoundary className="local-map"><LocalFireMap home={home.place} approximate={home.approximate} destination={savedPlan?.destination ?? null} route={savedPlan?.primary ?? null} fires={fires} heat={heat} radiusMiles={NEARBY_MILES}/></MapBoundary>
       : <div className="local-map local-map-empty">{home.loading ? t("Finding your location…") : <><b>{t("Set your location to see nearby fires")}</b><Button variant="secondary" icon="pin" onClick={() => go("Settings")}>Set location</Button></>}</div>}
     <div className="map-stats">
       <div><span>{t("Nearest fire detection")}</span><b className={nearest && nearest.miles <= NEARBY_MILES ? "warn-text" : ""}>{error ? t(error === OFFLINE ? "Unavailable offline" : "Unavailable") : pending || !at ? "—" : nearest ? t("{miles} mi {dir}", { miles: Math.round(nearest.miles), dir: t(directionTo(at, [nearest.f.latitude, nearest.f.longitude])) }) : t("None in CA")}</b>{nearest?.f.nearest && <small>{t("near {place}", { place: nearest.f.nearest.name })}</small>}</div>
       <div><span>{t("Within {n} miles", { n: NEARBY_MILES })}</span><b className={!at || error || pending ? "" : nearby ? "warn-text" : "safe-text"}>{error || pending || !at ? "—" : nearby ? tn(nearby, "{n} detection", "{n} detections") : t("None")}</b><small>{t("last 24 hours")}</small></div>
       <div><span>{t("Evacuation route")}</span>{savedPlan?.primary ? <><b>{savedPlan.primary.miles} {t("mi")} · {durationMin < 60 ? t("{n} min", { n: durationMin }) : durationMin % 60 ? t("{h} hr {m} min", { h: Math.floor(durationMin / 60), m: durationMin % 60 }) : t("{n} hr", { n: durationMin / 60 })}</b><small>{t("to {place}", { place: shortPlace(savedPlan.destination) })}{savedPlans.length > 1 ? ` · ${t("+{n} more", { n: savedPlans.length - 1 })}` : ""}</small></> : <><b>{t("Not saved")}</b><small><button className="link-button" onClick={() => go("Evacuation")}>{t("Plan your route")}</button></small></>}</div>
     </div>
+    {nearbyHeat > 0 && !error && <p className="local-note heat-note"><i className="heat-dot" aria-hidden="true"/>{tn(nearbyHeat, "{n} other heat source nearby is most likely a planned burn, a contained fire, or industrial heat, so it isn't counted as a fire. It's shown in gray.", "{n} other heat sources nearby are most likely planned burns, contained fires, or industrial heat, so they aren't counted as fires. They're shown in gray.")}</p>}
     {home.approximate && home.place && <p className="local-note">{t("Centered on {place}.", { place: profile.location.city || t("{county} County", { county: profile.location.county }) })} <button className="link-button" onClick={() => go("Evacuation")}>{t("Set your home address")}</button> {t("for exact distances.")}</p>}
     <Button variant="secondary" onClick={() => go("Wildfire Risk")}>Open interactive risk map</Button>
   </section>;
@@ -1907,15 +2212,16 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
             {open&&<div className="inventory-items">{category.items.map(item=>{
               const state=profile.resources[item.name];
               const status=state?.status??"missing";
+              const left=status!=="missing"&&state?.expires?daysUntil(state.expires):null;
               if(editingItem===item.name)return <ResourceEditor key={item.name} name={item.name} state={state} onSave={change=>{setResource(item.name,change);setEditingItem(null)}} onCancel={()=>setEditingItem(null)}/>;
               return <article className={`inventory-item status-${status}`} key={item.name}>
                 <span className="inventory-status">{status==="ready"?<Icon name="check" size={14}/>:status==="attention"?<Icon name="clock" size={14}/>:<Icon name="close" size={14}/>}</span>
-                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${status}`}>{status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span></div><p><Icon name="pin" size={13}/>{state?.location||(status==="missing"?"Not in inventory":"Storage location not set")}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small>
+                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${left!=null&&left<0?"attention":status}`}>{left!=null&&left<0?"Expired":status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span>{left!=null&&left>=0&&<span className={`expiry-chip ${left<=SOON_DAYS?"soon":""}`}><Icon name="clock" size={11}/>{left===0?"Expires today":left<=SOON_DAYS?`Expires in ${plural(left,"day")}`:`Expires ${formatDay(state!.expires!)}`}</span>}</div><p><Icon name="pin" size={13}/>{state?.location||(status==="missing"?"Not in inventory":"Storage location not set")}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small>
                   {/* Missing or low supplies link to matching Home Depot products. */}
                   {status!=="ready"&&<ShopForNeeds needs={needsForResource(item.name)} label="Find it"/>}
                 </div>
                 <div className="inventory-quantity"><span>QUANTITY</span><b>{status==="missing"||!state?.quantity?"—":state.quantity}</b></div>
-                {status==="ready"?<button className="inventory-more" onClick={()=>setEditingItem(item.name)}>Update</button>:<button className="inventory-fix" onClick={()=>setResource(item.name,{status:"ready"})}>Mark ready</button>}
+                {left!=null&&left<0?<button className="inventory-fix" onClick={()=>setEditingItem(item.name)}>Replace</button>:status==="ready"?<button className="inventory-more" onClick={()=>setEditingItem(item.name)}>{PERISHABLE.includes(item.name)&&!state?.expires?"Add expiry date":"Update"}</button>:<button className="inventory-fix" onClick={()=>setResource(item.name,{status:"ready"})}>Mark ready</button>}
               </article>;
             })}</div>}
           </section>;
@@ -1932,15 +2238,18 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
   </div>;
 }
 
-function ResourceEditor({name,state,onSave,onCancel}:{name:string;state?:HouseholdProfile["resources"][string];onSave:(change:{status:ResourceStatus;quantity:string;location:string})=>void;onCancel:()=>void}) {
+function ResourceEditor({name,state,onSave,onCancel}:{name:string;state?:HouseholdProfile["resources"][string];onSave:(change:{status:ResourceStatus;quantity:string;location:string;expires:string|null})=>void;onCancel:()=>void}) {
   const [status,setStatus]=useState<ResourceStatus>(state?.status??"ready");
   const [quantity,setQuantity]=useState(state?.quantity??"");
   const [location,setLocation]=useState(state?.location??"");
-  return <article className="inventory-item editing"><form className="hh-form" onSubmit={e=>{e.preventDefault();onSave({status,quantity:tidy(quantity),location:tidy(location)})}}>
+  const [expires,setExpires]=useState(state?.expires??"");
+  const perishable=PERISHABLE.includes(name);
+  return <article className="inventory-item editing"><form className="hh-form" onSubmit={e=>{e.preventDefault();onSave({status,quantity:tidy(quantity),location:tidy(location),expires:normalizeExpiry(expires)})}}>
     <label className="hh-wide"><b>{name}</b></label>
     <label>Status<select value={status} onChange={e=>setStatus(e.target.value as ResourceStatus)}><option value="ready">Ready</option><option value="attention">Needs attention</option><option value="missing">Missing</option></select></label>
     <label>Quantity<input value={quantity} maxLength={20} placeholder="e.g. 6 gal" onChange={e=>setQuantity(e.target.value)}/></label>
     <label>Stored at<input value={location} maxLength={60} placeholder="e.g. Garage shelf" onChange={e=>setLocation(e.target.value)}/></label>
+    <label>{perishable?"Expires":"Expires (optional)"}<input type="date" value={expires} onChange={e=>setExpires(e.target.value)}/><small className="field-hint">{perishable?"The earliest date on anything in it. You'll get a reminder a month before.":"Leave blank if it doesn't expire."}</small></label>
     <FormActions onCancel={onCancel} submitLabel="Save"/>
   </form></article>;
 }
@@ -2760,9 +3069,13 @@ function useNotices(): Notice[] {
   const { incidents } = useIncidents();
   const wind = useWindAtHome();
   const zone = useEvacZone();
+  const weather = useFireWeather();
   const { t, tn } = useI18n();
   const prefs = profile.preferences;
   const out: Notice[] = [];
+  // Fire weather warnings and watches (the dashboard banner has the steps to take).
+  if (prefs.fireAlerts && weather.state === "ok") for (const a of weather.alerts.filter((x) => x.level !== "advisory" && (x.group === "fire" || x.group === "wind" || x.group === "emergency")).slice(0, 2))
+    out.push({ id: `wx-${a.id}`, tone: a.level === "warning" ? "critical" : "action", icon: a.group === "wind" ? "wind" : "flame", page: "Wildfire Risk#weather", label: "WEATHER ALERT", title: t(a.event), copy: `${alertWhen(a, t)}. ${t(ALERT_ACTIONS[a.group][0])}` });
   // One per zone, status, and county update, so a new order is unread even after a warning was read.
   if (prefs.zoneAlerts) for (const z of zoneAlerts(zone)) out.push({ id: `zone-${z.code}-${z.level}-${z.updated ?? ""}`, tone: "critical", icon: "bell", page: "Evacuation", label: "EVACUATION ZONE", title: zoneTitle(z, t), copy: `${t(ZONE_LEVELS[z.level].copy)} ${t(isOldRecord(z) ? "This is an old record. Confirm on the official page whether it still applies." : "Check the official page for details.")}` });
   const home = "at" in fire ? fire.at : null;
@@ -2779,6 +3092,12 @@ function useNotices(): Notice[] {
   if (prefs.seasonReminders && season.state === "ok") {
     if (season.inSeason) out.push({ id: `season-on-${new Date().getFullYear()}-${season.season.start}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: t("Fire season is under way"), copy: t("Most fires in your county start {range}. Keep go-bags packed and vehicles fueled.", { range: season.range }) });
     else if (season.days <= 60) out.push({ id: `season-${season.readyBy!.getFullYear()}`, tone: "action", icon: "clock", page: "Preparedness Plan", title: tn(season.days, "{n} day until fire season", "{n} days until fire season"), copy: t("Aim to finish your top tasks by {date}.", { date: season.readyBy!.toLocaleDateString(activeLocale, { month: "long", day: "numeric" }) }) });
+  }
+  const expiring = expiringItems(profile);
+  if (prefs.planReminders && expiring.length) {
+    const expired = expiring.filter((i) => i.days < 0);
+    // New id whenever the list changes, so a newly expiring item shows as unread.
+    out.push({ id: `expiry-${expiring.map((i) => `${i.key}:${i.expires}`).join(",")}`, tone: expired.length ? "action" : "info", icon: "clock", page: expiring[0].page, title: expired.length ? tn(expired.length, "{n} item has expired", "{n} items have expired") : tn(expiring.length, "{n} item expires this month", "{n} items expire this month"), copy: expiring.slice(0, 3).map((i) => t(i.name)).join(", ") + (expiring.length > 3 ? "…" : "") });
   }
   if (prefs.planReminders) for (const task of readiness.next.slice(0, 2)) out.push({ id: `task-${task.id}`, tone: "action", icon: CATEGORY_ICON[task.category], page: "Preparedness Plan", title: t(task.title), copy: `${t(task.why)} ${t("Worth +{n} points.", { n: scoreGain(readiness, task) })}` });
   const h = profile.plan.history;
@@ -2852,6 +3171,25 @@ function HelpPanel({ onClose }: { onClose: () => void }) {
 
 // ---- dashboard ------------------------------------------------------------------
 
+/** Dashboard: supplies and medications that have expired or expire within a month. */
+function ExpiryCard() {
+  const { profile } = useHousehold();
+  const { go } = useReadiness();
+  const { t, tn } = useI18n();
+  const items = expiringItems(profile);
+  if (!items.length) return null;
+  const expired = items.filter((i) => i.days < 0).length;
+  return <section className={`card expiry-card ${expired ? "has-expired" : ""}`} aria-labelledby="expiry-title">
+    <div className="card-heading"><div><span className="kicker">{t("CHECK YOUR SUPPLIES")}</span><h2 id="expiry-title">{expired ? tn(expired, "{n} item has expired", "{n} items have expired") : tn(items.length, "{n} item expires this month", "{n} items expire this month")}</h2></div></div>
+    <ul className="expiry-list">{items.slice(0, 5).map((i) => <li key={i.key}>
+      <span className={`expiry-chip ${i.days < 0 ? "expired" : "soon"}`}><Icon name="clock" size={11}/>{i.days < 0 ? t("Expired") : i.days === 0 ? t("Today") : tn(i.days, "{n} day", "{n} days")}</span>
+      <b>{t(i.name)}</b><small>{t(i.kind === "medication" ? "Medication" : "Supplies")}</small>
+      <button type="button" className="link-button" onClick={() => go(i.page === "Accessibility" ? "Accessibility" : "My Household")}>{t(i.days < 0 ? "Replace" : "Update")}</button>
+    </li>)}</ul>
+    {items.length > 5 && <p className="live-note">{tn(items.length - 5, "And {n} more.", "And {n} more.")}</p>}
+  </section>;
+}
+
 function Dashboard({ openScore, guide }: { openScore: () => void; guide?: ReactNode }) {
   const user = useCurrentUser();
   const { profile } = useHousehold();
@@ -2898,6 +3236,8 @@ function Dashboard({ openScore, guide }: { openScore: () => void; guide?: ReactN
       <div className="welcome-actions">{!countyLabel(profile) && <Button variant="secondary" icon="pin" onClick={() => go("Settings")}>{t("Set your location")}</Button>}<Button icon="check" onClick={() => go("Preparedness Plan")}>Open my plan</Button></div>
     </section>
     {guide}
+    <FireWeatherBanner/>
+    <ExpiryCard/>
 
     <div className="status-tiles">
       {([["flame", "LOCAL FIRE ACTIVITY", fireTile, "Wildfire Risk"], ["clock", "FIRE SEASON", seasonTile, "Progress"], ["route", "EVACUATION", planTile, "Evacuation"], ["wind", "AIR QUALITY", airTile, "Wildfire Risk"]] as [IconName, string, { tone: string; title: string; copy: string }, string][]).map(([icon, kicker, tile, page]) =>
@@ -3488,6 +3828,7 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
   const notifiedAt = caregiver.notifiedAt && email && sameEmail(email, caregiver.notifiedEmail) ? caregiver.notifiedAt : null;
   const online = useOnline();
   const { readOnly } = useOffline();
+  const { viewing } = useSharing(); // the server reads the signed-in account's own household
   const status = sending ? "Sending…" : notifiedAt ? `Emailed ${new Date(notifiedAt).toLocaleDateString(activeLocale, { month: "short", day: "numeric" })}` : "Not notified yet";
 
   const send = async () => {
@@ -3516,8 +3857,8 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
       <label>Relationship<input value={caregiver.relationship} maxLength={60} autoComplete="off" placeholder="e.g. Daughter, neighbor" onChange={(e) => edit({ relationship: e.target.value })}/></label>
       <label className="hh-wide">Caregiver email<input type="email" value={caregiver.email} maxLength={254} autoComplete="off" placeholder="name@example.com" aria-invalid={email !== "" && !valid} onChange={(e) => edit({ email: e.target.value })}/></label>
     </div>
-    <div className="settings-inline"><div><b>{status}</b><small>{!online || readOnly ? "Emailing a caregiver needs an internet connection." : !user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll get a short email saying you chose them."}</small></div>
-      <Button icon="bell" disabled={sending || !valid || !user.signedIn || !online || readOnly} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
+    <div className="settings-inline"><div><b>{status}</b><small>{viewing ? `Only ${viewing.ownerName || "the owner"} can email their caregivers.` : !online || readOnly ? "Emailing a caregiver needs an internet connection." : !user.signedIn ? "Sign in to email a caregiver." : !email ? "Enter an email address to notify them." : !valid ? "Check the email address." : notifiedAt ? "They were told they're the caregiver." : "They'll get a short email saying you chose them."}</small></div>
+      <Button icon="bell" disabled={sending || !valid || !user.signedIn || !online || readOnly || !!viewing} onClick={send}>{sending ? "Sending…" : "Email caregiver"}</Button></div>
     {/* CHANGE 38: Opt-in fire alerts for this caregiver, sent by the server's scheduled check. */}
     <div className="access-toggles caregiver-fire">
       <Toggle id={`cg-fire-${personId}`} label="Email them if fire is detected near home" detail={`ReadyCA checks NASA satellite data every 30 minutes. If fire is detected within ${profile.preferences.fireRadiusMiles} mi of home, it emails them, at most once a day, and again if it comes within 15 mi.`} checked={caregiver.fireAlerts} onChange={(v) => edit({ fireAlerts: v })}/>
@@ -3631,6 +3972,7 @@ function MedicationForm({ initial, people, onSave, onCancel }: { initial?: Medic
     <label>Dose<input value={m.dose} maxLength={40} placeholder="e.g. 20 units" onChange={(e) => set({ dose: e.target.value })}/></label>
     <label>When<input value={m.schedule} maxLength={60} placeholder="e.g. Every night at 9 pm" onChange={(e) => set({ schedule: e.target.value })}/></label>
     <label>Days of supply on hand<input value={m.daysOnHand ?? ""} inputMode="numeric" maxLength={3} placeholder="e.g. 10" onChange={(e) => { const n = Number.parseInt(e.target.value.replace(/\D/g, ""), 10); set({ daysOnHand: Number.isFinite(n) ? n : null }); }}/></label>
+    <label>Expires<input type="date" value={m.expires ?? ""} onChange={(e) => set({ expires: normalizeExpiry(e.target.value) })}/><small className="field-hint">From the label. You'll get a reminder a month before.</small></label>
     <label>Rx number<input value={m.rxNumber} maxLength={30} placeholder="Optional" onChange={(e) => set({ rxNumber: e.target.value })}/></label>
     <label>Pharmacy<input value={m.pharmacy} maxLength={60} placeholder="Name and phone" onChange={(e) => set({ pharmacy: e.target.value })}/></label>
     <label>Prescriber<input value={m.prescriber} maxLength={60} placeholder="Name and phone" onChange={(e) => set({ prescriber: e.target.value })}/></label>
@@ -3659,7 +4001,7 @@ function VitalMedications({ plan, people, setAccess }: AccessCtx) {
         const goal = m.critical ? MED_GOAL_DAYS : MED_MIN_DAYS, days = m.daysOnHand ?? 0, ok = days >= goal;
         return <article key={m.id} className={`med-row ${ok ? "" : "short"}`}>
           <div className="med-main"><b>{m.name}</b><small>{[personName(people, m.personId), m.dose, m.schedule].filter(Boolean).join(" · ")}</small>
-            <div className="med-badges">{m.critical && <Badge tone="orange">CRITICAL</Badge>}{m.refrigerate && <Badge tone="blue">KEEP COLD</Badge>}</div></div>
+            <div className="med-badges">{m.critical && <Badge tone="orange">CRITICAL</Badge>}{m.refrigerate && <Badge tone="blue">KEEP COLD</Badge>}{m.expires && (() => { const left = daysUntil(m.expires); return <span className={`expiry-chip ${left < 0 ? "expired" : left <= SOON_DAYS ? "soon" : ""}`}><Icon name="clock" size={11}/>{left < 0 ? "Expired" : left === 0 ? "Expires today" : left <= SOON_DAYS ? `Expires in ${plural(left, "day")}` : `Expires ${formatDay(m.expires)}`}</span>; })()}</div></div>
           <div className="med-supply"><div className="runtime-label"><span>On hand</span><b>{m.daysOnHand == null ? "Not set" : plural(days, "day")} <small>/ {goal}</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={goal} aria-valuenow={Math.min(days, goal)} aria-label={`${m.name} supply`}><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (days / goal) * 100)}%` }}/></div>
             {!ok && <small className="med-warn">Ask about an early refill: {goal - days} more {goal - days === 1 ? "day" : "days"} needed.</small>}</div>
           <div className="person-actions"><button type="button" onClick={() => setEditing(m.id)}>Edit</button><button type="button" className="danger-link" onClick={() => remove(m.id)}>Remove</button></div>
@@ -3775,6 +4117,104 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   </SettingsSection>;
 }
 
+// ---- shared households: banner and Settings section ----
+/** Says whose household is on screen when it's someone else's, plus the result of an invite. */
+function SharedBanner({ blockedAt, notice, onDismiss }: { blockedAt: number; notice: { tone: "ok" | "error"; text: string } | null; onDismiss: () => void }) {
+  const { viewing, open } = useSharing();
+  const { t } = useI18n();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { if (!blockedAt) return; setNow(Date.now()); const timer = window.setTimeout(() => setNow(Date.now()), 6000); return () => window.clearTimeout(timer); }, [blockedAt]);
+  const blocked = viewing?.role === "viewer" && blockedAt && now - blockedAt < 6000;
+  if (!viewing && !notice) return null;
+  return <div className="shared-region" role="status" aria-live="polite">
+    {notice && <p className={`share-notice ${notice.tone}`}><Icon name={notice.tone === "ok" ? "check" : "close"} size={15}/><span>{t(notice.text)}</span><button type="button" className="text-button" onClick={onDismiss}>{t("Dismiss")}</button></p>}
+    {viewing && <section className="shared-banner" aria-label={t("Shared household")}>
+      <Icon name="users" size={17}/>
+      <div><b>{t("{name}'s household", { name: viewing.ownerName || t("Shared") })}</b><small>{t(viewing.role === "editor" ? "Shared with you. You can view and edit its plan." : "Shared with you. You can view its plan but not change it.")}</small></div>
+      <button type="button" className="btn btn-secondary" onClick={() => open(null)}>{t("Back to my household")}</button>
+    </section>}
+    {blocked && <p className="offline-blocked"><Icon name="close" size={14}/> {t("You can view this household but not change it. Ask its owner for edit access.")}</p>}
+  </div>;
+}
+
+function SharingSettings({ userId, flash }: { userId?: string; flash: (text: string) => void }) {
+  const user = useCurrentUser();
+  const { viewing, shared, open, refresh } = useSharing();
+  const { readOnly } = useOffline();
+  const online = useOnline();
+  const { t, tn } = useI18n();
+  const [people, setPeople] = useState<HouseholdPerson[] | null>(null);
+  const [invites, setInvites] = useState<Invite[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [role, setRole] = useState<Access>("viewer");
+  const [busy, setBusy] = useState(false);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const usable = user.signedIn && !!supabase && !readOnly && online && !!userId;
+  useEffect(() => {
+    if (!usable || viewing) return;
+    let cancelled = false;
+    Promise.all([myHouseholdPeople(), myInvites()]).then(([p, i]) => { if (!cancelled) { setPeople(p); setInvites(i); setError(null); } }, (e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : "Sharing couldn't be loaded."); });
+    return () => { cancelled = true; };
+  }, [usable, viewing, tick]);
+  const run = async (fn: () => Promise<unknown>, done?: string) => {
+    setBusy(true); setError(null);
+    try { await fn(); if (done) flash(t(done)); setTick((n) => n + 1); }
+    catch (e) { setError(e instanceof Error ? e.message : "Something went wrong. Try again."); }
+    finally { setBusy(false); }
+  };
+  const share = async (code: string) => {
+    const link = inviteLink(code);
+    try {
+      if (navigator.share && window.matchMedia("(pointer: coarse)").matches) await navigator.share({ title: "ReadyCA", text: t("Join our household's wildfire plan on ReadyCA."), url: link });
+      else { await navigator.clipboard.writeText(link); flash(t("Invite link copied.")); }
+    } catch { /* share sheet closed */ }
+  };
+  const expires = (iso: string) => new Date(iso).toLocaleDateString(activeLocale, { month: "short", day: "numeric" });
+  const roleLabel = (r: Access) => t(r === "editor" ? "Can edit" : "Can view");
+
+  let body: ReactNode;
+  if (!user.signedIn) body = <p className="live-note">{t("Sign in to share your household's plan with family members.")}</p>;
+  else if (!usable) body = <p className="live-note">{t("Sharing needs an internet connection.")}</p>;
+  else body = <>
+    <div className="share-block">
+      <h3>{t("Households you can open")}</h3>
+      <ul className="share-list">
+        <li className={!viewing ? "current" : ""}><span><b>{t("My household")}</b><small>{t("Yours")}</small></span>{viewing ? <Button variant="secondary" onClick={() => open(null)}>Open</Button> : <span className="share-open">{t("Open now")}</span>}</li>
+        {shared.map((h) => <li key={h.ownerId} className={viewing?.ownerId === h.ownerId ? "current" : ""}>
+          <span><b>{t("{name}'s household", { name: h.ownerName })}</b><small>{h.ownerEmail}{h.ownerEmail ? " · " : ""}{roleLabel(h.role)}</small></span>
+          <span className="share-actions">{viewing?.ownerId === h.ownerId ? <span className="share-open">{t("Open now")}</span> : <Button variant="secondary" onClick={() => open(h)}>Open</Button>}
+            <button type="button" className="danger-link" disabled={busy} onClick={() => { if (!window.confirm(t("Leave {name}'s household? You'll need a new invite to see it again.", { name: h.ownerName }))) return; void run(async () => { await removeMembership(h.ownerId, userId!); if (viewing?.ownerId === h.ownerId) open(null); refresh(); }, "You left that household."); }}>{t("Leave")}</button></span>
+        </li>)}
+      </ul>
+      {!shared.length && <p className="live-note">{t("No one has shared a household with you. When someone sends you an invite link, open it while signed in.")}</p>}
+    </div>
+    {viewing ? <p className="live-note">{t("Switch to your own household to manage who you share it with.")}</p> : <>
+      <div className="share-block">
+        <h3>{t("Invite someone to your household")}</h3>
+        <p className="live-note">{t("They'll see your whole plan, including medical details. Send links only to people you trust. Each link works once and expires in 7 days.")}</p>
+        <div className="share-invite">
+          <label>{t("Access")}<select value={role} onChange={(e) => setRole(e.target.value as Access)}><option value="viewer">{t("Can view")}</option><option value="editor">{t("Can edit")}</option></select></label>
+          <Button icon="users" disabled={busy} onClick={() => run(async () => { const i = await createInvite(role); setFresh(i.code); await share(i.code); })}>Create invite link</Button>
+        </div>
+        {fresh && <div className="share-link"><input readOnly value={inviteLink(fresh)} aria-label={t("Invite link")} onFocus={(e) => e.currentTarget.select()}/><Button variant="secondary" onClick={() => share(fresh)}>Copy link</Button></div>}
+      </div>
+      {invites && invites.length > 0 && <div className="share-block"><h3>{t("Open invite links")}</h3>
+        <ul className="share-list">{invites.map((i) => <li key={i.code}><span><b>{roleLabel(i.role)}</b><small>{t("Expires {date}", { date: expires(i.expiresAt) })}</small></span>
+          <span className="share-actions"><Button variant="secondary" onClick={() => share(i.code)}>Copy link</Button><button type="button" className="danger-link" disabled={busy} onClick={() => run(() => revokeInvite(i.code), "Invite link revoked.")}>{t("Revoke")}</button></span></li>)}</ul></div>}
+      <div className="share-block"><h3>{t("People with access")}</h3>
+        {people === null && !error ? <p className="live-note">{t("Loading…")}</p>
+          : people && people.length ? <ul className="share-list">{people.map((p) => <li key={p.id}><span><b>{p.name}</b><small>{p.email}</small></span>
+            <span className="share-actions"><select aria-label={t("Access for {name}", { name: p.name })} value={p.role} disabled={busy} onChange={(e) => run(() => setPersonRole(p.id, e.target.value as Access), "Access updated.")}><option value="viewer">{t("Can view")}</option><option value="editor">{t("Can edit")}</option></select>
+              <button type="button" className="danger-link" disabled={busy} onClick={() => { if (window.confirm(t("Remove {name}'s access to your household?", { name: p.name }))) void run(() => removeMembership(userId!, p.id), "Access removed."); }}>{t("Remove")}</button></span></li>)}</ul>
+          : people && <p className="live-note">{tn(0, "Only you can see your household.", "Only you can see your household.")}</p>}
+      </div>
+    </>}
+    {error && <p className={`settings-note ${error === NOT_SET_UP ? "" : "error"}`} role="alert"><Icon name="close" size={14}/> {t(error)}</p>}
+  </>;
+  return <SettingsSection id="sharing" icon="users" title="Share your household" copy="Let family members see or help keep your plan up to date, each with their own sign-in.">{body}</SettingsSection>;
+}
+
 function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: string; onSignIn: () => void; onSignOut: () => void; onDeleteAccount: (email: string) => Promise<string | null> }) {
   const user = useCurrentUser();
   const { profile, update, saveState } = useHousehold();
@@ -3797,12 +4237,15 @@ function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: s
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     flash(t("Your data was downloaded."));
   };
+  const { viewing } = useSharing();
   const resetPlan = () => {
+    if (viewing) { flash(t("Only the household's owner can reset its plan.")); return; }
     if (!window.confirm(t("Reset your Preparedness Plan? Tasks you checked off and your score history will be cleared. Your household details stay."))) return;
     update((p) => ({ ...p, plan: { done: {}, history: [] } }));
     flash(t("Plan progress was reset."));
   };
   const deleteHousehold = () => {
+    if (viewing) { flash(t("Only the household's owner can delete its data.")); return; }
     if (!window.confirm(t(user.signedIn ? "Delete all household data saved to your account? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone." : "Delete all household data? This removes members, pets, vehicles, contacts, supplies, evacuation plans, and progress. This can't be undone."))) return;
     update(() => emptyProfile());
     flash(t(user.signedIn ? "Household data deleted from your account." : "Sample household cleared."));
@@ -3823,7 +4266,7 @@ function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: s
 
   return <div className="settings-page"><PageTitle kicker="ACCOUNT & PREFERENCES" title="Settings" copy="Manage your language, account, location, notifications, accessibility, data, and see where ReadyCA's guidance comes from."/>
     {notice && <div className="settings-toast" role="status"><Icon name="check" size={15}/>{notice}</div>}
-    <nav className="settings-jump" aria-label={t("Settings sections")}>{[["language", "Language"], ["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["offline", "Offline plan"], ["privacy", "Data & privacy"], ["sources", "Sources"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t(label)}</a>)}</nav>
+    <nav className="settings-jump" aria-label={t("Settings sections")}>{[["language", "Language"], ["account", "Account"], ["location", "Location"], ["notifications", "Notifications"], ["accessibility", "Accessibility"], ["sharing", "Sharing"], ["offline", "Offline plan"], ["privacy", "Data & privacy"], ["sources", "Sources"]].map(([id, label]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t(label)}</a>)}</nav>
 
     <SettingsSection id="language" icon="globe" title="Language" copy="Choose the language for ReadyCA's menus, dashboard, and preparedness plan. Saved on this device.">
       <div className="lang-row"><div><span className="setting-label">{t("App language")}</span>{lang !== "en" && <small>{machine === "checking" ? t("Checking automatic translation…")
@@ -3832,6 +4275,8 @@ function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: s
     </SettingsSection>
 
     <AccountSettings onSignIn={onSignIn} onSignOut={onSignOut}/>
+
+    <SharingSettings userId={userId} flash={flash}/>
 
     <OfflinePlanSettings flash={flash}/>
 

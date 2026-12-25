@@ -31,9 +31,10 @@ const ROUTES: Route[] = [
   { path: "/advisor", entry: "app", page: "AI Readiness Advisor" },
   { path: "/progress", entry: "app", page: "Progress" },
   { path: "/settings", entry: "app", page: "Settings" },
+  { path: "/leave", entry: "app", page: "Leave Now" },
 ];
 /** Emergency pages are never held behind a transition. */
-const INSTANT = new Set(["/wildfire-risk", "/evacuation"]);
+const INSTANT = new Set(["/wildfire-risk", "/evacuation", "/leave"]);
 
 const BASE = import.meta.env.BASE_URL.startsWith("/") ? import.meta.env.BASE_URL.replace(/\/$/, "") : "";
 const pathOf = () => {

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import L from "leaflet";
 import type { FireDetection } from "./lib/firms";
 import type { MapPlace, SavedRoute } from "./lib/household";
-import { PRIMARY_ROUTE, addFires, createMap, destinationIcon, destroyMap, escapeHtml, homeIcon } from "./lib/mapBase";
+import { PRIMARY_ROUTE, addFires, addHeat, createMap, destinationIcon, destroyMap, escapeHtml, homeIcon } from "./lib/mapBase";
 
 type Props = {
   home: MapPlace;
@@ -11,6 +11,8 @@ type Props = {
   destination: MapPlace | null;
   route: SavedRoute | null;
   fires: FireDetection[];
+  /** Likely planned burns, contained fires, or industrial heat: drawn quietly. */
+  heat?: FireDetection[];
   radiusMiles: number;
 };
 
@@ -19,7 +21,7 @@ const METERS_PER_MILE = 1609.344;
 // Compact map for the dashboard's "Local wildfire overview": the household's home, a
 // radius ring for "nearby", the saved primary evacuation route, and live fire detections.
 // Scroll-wheel zoom is off so scrolling the dashboard doesn't get captured by the map.
-export default function LocalFireMap({ home, approximate, destination, route, fires, radiusMiles }: Props) {
+export default function LocalFireMap({ home, approximate, destination, route, fires, heat = [], radiusMiles }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const layer = useRef<L.LayerGroup | null>(null);
@@ -51,11 +53,12 @@ export default function LocalFireMap({ home, approximate, destination, route, fi
     const radius = radiusMiles * METERS_PER_MILE;
     m.fitBounds(L.latLng(home.lat, home.lng).toBounds(radius * 2), { padding: [6, 6] });
     L.circle([home.lat, home.lng], { radius, color: "#d84a27", weight: 1.5, dashArray: "4 6", fill: true, fillColor: "#d84a27", fillOpacity: 0.04, interactive: false }).addTo(g);
+    addHeat(g, heat);
     addFires(g, fires);
     if (route) L.polyline(route.line, { ...PRIMARY_ROUTE, weight: 4 }).bindTooltip(`Saved evacuation route · ${route.miles.toFixed(1)} mi`, { sticky: true }).addTo(g);
     if (destination) L.marker([destination.lat, destination.lng], { icon: destinationIcon, keyboard: false }).bindTooltip(`<b>Destination</b><br>${escapeHtml(destination.label)}`).addTo(g);
     L.marker([home.lat, home.lng], { icon: homeIcon, keyboard: false }).bindTooltip(approximate ? "Your city (set your address on the Evacuation page for accuracy)" : "Home").addTo(g);
-  }, [home, approximate, destination, route, fires, radiusMiles]);
+  }, [home, approximate, destination, route, fires, heat, radiusMiles]);
 
   return <div ref={container} className="local-map" role="img" aria-label={`Map of fire detections within ${radiusMiles} miles of your home`}/>;
 }

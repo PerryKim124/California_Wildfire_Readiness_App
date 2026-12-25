@@ -28,3 +28,5 @@
   X-Robots-Tag: noindex
 /settings
   X-Robots-Tag: noindex
+/leave
+  X-Robots-Tag: noindex

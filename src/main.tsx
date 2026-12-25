@@ -9,6 +9,7 @@ import './index.css'
 import './styles/polish.css'
 import './styles/offline.css'
 import './styles/plan.css'
+import './styles/features.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

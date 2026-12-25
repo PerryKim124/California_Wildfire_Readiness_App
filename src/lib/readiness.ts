@@ -11,6 +11,7 @@
 // penalized for pet tasks.
 
 import { PET_CHECKS, ROLES, savedEvacPlans, type HouseholdProfile } from "./household";
+import { PERISHABLE, isExpired } from "./expiry";
 
 export type TaskCategory = "Evacuation" | "Communication" | "Household" | "Supplies" | "Transportation" | "Pets" | "Home protection";
 export const TASK_CATEGORIES: TaskCategory[] = ["Evacuation", "Communication", "Household", "Supplies", "Transportation", "Pets", "Home protection"];
@@ -37,7 +38,9 @@ export type PlanTask = {
   link?: { label: string; href: string };
 };
 
-const resourceReady = (p: HouseholdProfile, ...names: string[]) => names.every((n) => p.resources[n]?.status === "ready");
+// Ready means marked ready and not past its expiry date.
+const resourceReady = (p: HouseholdProfile, ...names: string[]) => names.every((n) => p.resources[n]?.status === "ready" && !isExpired(p.resources[n]?.expires));
+const stocked = (p: HouseholdProfile) => PERISHABLE.filter((n) => (p.resources[n]?.status ?? "missing") !== "missing");
 const hasContact = (p: HouseholdProfile, kind: string) => p.contacts.some((c) => c.kind === kind);
 const seatsOk = (p: HouseholdProfile) => p.vehicles.reduce((s, v) => s + v.seats, 0) >= 1 + p.members.length + p.pets.length;
 
@@ -73,6 +76,7 @@ export const PLAN_TASKS: PlanTask[] = [
   { id: "sup-firstaid", category: "Supplies", points: 2, time: "15 min", source: "Ready.gov", page: "My Household", title: "Stock a first aid kit", why: "Help may be delayed during a wildfire. Treat small injuries yourself.", auto: (p) => resourceReady(p, "First aid kit") },
   { id: "sup-light", category: "Supplies", points: 2, time: "10 min", source: "FEMA", page: "My Household", title: "Keep flashlights and spare batteries", why: "Power outages are common during fires, and candles are a fire risk.", auto: (p) => resourceReady(p, "Flashlights", "Spare batteries") },
   { id: "sup-power", category: "Supplies", points: 2, time: "10 min", source: "Ready.gov", page: "My Household", title: "Keep a charged power bank for each phone", why: "Phones carry alerts, maps, and calls. Keep them alive when the power is out.", auto: (p) => resourceReady(p, "Power banks") },
+  { id: "sup-fresh", category: "Supplies", points: 2, time: "10 min", source: "Ready.gov", page: "My Household", title: "Add expiry dates to food, water, and first aid supplies", why: "Supplies go bad. With dates entered, ReadyCA reminds you a month before anything expires.", applies: (p) => stocked(p).length > 0, auto: (p) => stocked(p).every((n) => !!p.resources[n]?.expires && !isExpired(p.resources[n]?.expires)) && p.access.medications.every((m) => !isExpired(m.expires)) },
   { id: "sup-cash", category: "Supplies", points: 1, time: "5 min", source: "Ready.gov", title: "Keep some cash in small bills", why: "Card readers and ATMs may not work during outages." },
   // Transportation
   { id: "car-vehicle", category: "Transportation", points: 3, time: "2 min", source: "CAL FIRE", page: "My Household", title: "Add your evacuation vehicle", why: "ReadyCA checks seats and fuel for everyone who needs to leave.", auto: (p) => p.vehicles.length > 0 },

@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { CALIFORNIA_BOUNDARY } from "../supabase/functions/_shared/california-boundary.ts";
-import { MAX_PULSES, firePulse } from "./lib/mapBase";
+import { HEAT_STYLE, MAX_PULSES, firePulse } from "./lib/mapBase";
 import { prefersReducedMotion } from "./lib/theme";
-import { fetchCaliforniaFires, type FireDetection, type FiresResult } from "./lib/firms";
+import { KIND_LABEL, getCaliforniaFires, isThreat, type FireDetection, type FiresResult } from "./lib/firms";
 
 const FIRE_STYLE: L.CircleMarkerOptions = { radius: 5, color: "#7f1d1d", weight: 1, fillColor: "#dc2626", fillOpacity: 0.9 };
 const AREA_STYLE: L.CircleMarkerOptions = { color: "#c2410c", weight: 2, dashArray: "4 3", fillColor: "#f97316", fillOpacity: 0.18 };
@@ -47,12 +47,20 @@ function placeLabel(d: FireDetection) {
 const kmBetween = (a: FireDetection, b: FireDetection) => L.latLng(a.latitude, a.longitude).distanceTo([b.latitude, b.longitude]) / 1000;
 
 // Group detections into fire areas: any two within AREA_GAP_KM end up in the same area.
+// Only detections in neighboring grid cells are compared, so thousands of detections in a busy
+// fire season stay fast (comparing every pair took seconds and froze the page).
 function groupIntoAreas(detections: FireDetection[]): FireArea[] {
   const parent = detections.map((_, i) => i);
   const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
-  for (let i = 0; i < detections.length; i++)
-    for (let j = i + 1; j < detections.length; j++)
-      if (kmBetween(detections[i], detections[j]) <= AREA_GAP_KM) parent[root(i)] = root(j);
+  const CELL = AREA_GAP_KM / 111; // degrees of latitude; longitude cells are narrower, so still safe
+  const cells = new Map<string, number[]>();
+  const keyOf = (d: FireDetection) => [Math.floor(d.latitude / CELL), Math.floor(d.longitude / CELL)] as const;
+  detections.forEach((d, i) => { const [a, b] = keyOf(d); const k = `${a}:${b}`; (cells.get(k) ?? cells.set(k, []).get(k)!).push(i); });
+  detections.forEach((d, i) => {
+    const [a, b] = keyOf(d);
+    for (let da = -1; da <= 1; da++) for (let db = -2; db <= 2; db++)
+      for (const j of cells.get(`${a + da}:${b + db}`) ?? []) if (j > i && kmBetween(d, detections[j]) <= AREA_GAP_KM) parent[root(i)] = root(j);
+  });
 
   const groups = new Map<number, FireDetection[]>();
   detections.forEach((d, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), d]));
@@ -81,15 +89,16 @@ function detectionPopup(d: FireDetection) {
   const row = (label: string, value: string | null) => `<div class="fire-pop-row"><span>${label}</span><b>${escapeHtml(value ?? "Not available")}</b></div>`;
   const when = d.acquiredAt ? new Date(d.acquiredAt) : null;
   return `<div class="fire-pop">
-    <strong>Fire detection</strong>
+    <strong>${d.kind ? escapeHtml(KIND_LABEL[d.kind]) : "Fire detection"}</strong>
     <p class="fire-pop-place">${escapeHtml(placeLabel(d))}</p>
+    ${d.note ? `<p class="fire-pop-note">${escapeHtml(d.note)}</p>` : ""}
     ${row("Detected", when ? pacific.format(when) : null)}
     ${when ? row("Detected (UTC)", `${utc.format(when)} UTC`) : ""}
     ${row("Coordinates", `${d.latitude.toFixed(4)}, ${d.longitude.toFixed(4)}`)}
     ${row("Satellite / instrument", d.instrument)}
-    ${row("Confidence", d.confidence != null ? `${Math.round(d.confidence)}%` : null)}
-    ${row("Brightness (Ch. 21/22)", d.brightness != null ? `${d.brightness.toFixed(1)} K` : null)}
-    ${row("Brightness (Ch. 31)", d.brightness2 != null ? `${d.brightness2.toFixed(1)} K` : null)}
+    ${row("Confidence", d.confidence != null ? `${Math.round(d.confidence)}%` : d.confidenceLevel ? d.confidenceLevel[0].toUpperCase() + d.confidenceLevel.slice(1) : null)}
+    ${row(d.instrument.startsWith("VIIRS") ? "Brightness (I-4)" : "Brightness (Ch. 21/22)", d.brightness != null ? `${d.brightness.toFixed(1)} K` : null)}
+    ${row(d.instrument.startsWith("VIIRS") ? "Brightness (I-5)" : "Brightness (Ch. 31)", d.brightness2 != null ? `${d.brightness2.toFixed(1)} K` : null)}
     ${row("Fire radiative power", d.frp != null ? `${d.frp.toFixed(1)} MW` : null)}
     ${row("Day / night", d.daynight)}
     <a class="fire-pop-link" href="${mapsLink(d.latitude, d.longitude)}" target="_blank" rel="noreferrer">Open location in Google Maps ↗</a>
@@ -102,6 +111,7 @@ function areaPopup(a: FireArea) {
     <div class="fire-pop-row"><span>Detections</span><b>${a.detections.length}</b></div>
     <div class="fire-pop-row"><span>Most recent</span><b>${a.latest ? escapeHtml(pacific.format(new Date(a.latest))) : "Not available"}</b></div>
     <div class="fire-pop-row"><span>Highest confidence</span><b>${a.maxConfidence != null ? `${Math.round(a.maxConfidence)}%` : "Not available"}</b></div>
+    ${a.detections.find((d) => d.note) ? `<p class="fire-pop-note">${escapeHtml(a.detections.find((d) => d.note)!.note!)}</p>` : ""}
     <small>Nearby detections (within ${AREA_GAP_KM} km of each other) grouped as one area. Zoom in and click a red dot for its details.</small>
   </div>`;
 }
@@ -116,12 +126,15 @@ export default function FireMap() {
   const californiaBounds = useRef<L.LatLngBounds | null>(null);
   const fireLayer = useRef<L.LayerGroup | null>(null);
   const areaMarkers = useRef(new Map<string, L.CircleMarker>());
-  const request = useRef<AbortController | null>(null);
+  const request = useRef(0);
   const [data, setData] = useState<FiresResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
-  const areas = useMemo(() => groupIntoAreas(data?.detections ?? []), [data]);
+  // Areas, pulses and the list are for possible fires only; other heat is drawn in gray.
+  const fires = useMemo(() => (data?.detections ?? []).filter(isThreat), [data]);
+  const heat = useMemo(() => (data?.detections ?? []).filter((d) => !isThreat(d)), [data]);
+  const areas = useMemo(() => groupIntoAreas(fires), [fires]);
 
   const showCalifornia = useCallback(() => {
     if (!map.current || !californiaBounds.current) return;
@@ -149,7 +162,7 @@ export default function FireMap() {
     const outline = L.geoJSON(CALIFORNIA_BOUNDARY as GeoJSON.Feature, { style: BOUNDARY_STYLE }).addTo(m);
     californiaBounds.current = outline.getBounds();
     m.fitBounds(californiaBounds.current, { padding: [12, 12] });
-    m.attributionControl.addAttribution('Fire data: <a href="https://firms2.modaps.eosdis.nasa.gov/usfs/">NASA FIRMS</a> · Boundary &amp; places: U.S. Census Bureau');
+    m.attributionControl.addAttribution('Fire data: <a href="https://firms2.modaps.eosdis.nasa.gov/usfs/">NASA FIRMS</a>, CAL FIRE, NIFC WFIGS · Boundary &amp; places: U.S. Census Bureau');
     fireLayer.current = L.layerGroup().addTo(m);
     map.current = m;
 
@@ -159,18 +172,18 @@ export default function FireMap() {
     return () => { resize.disconnect(); m.remove(); map.current = null; fireLayer.current = null; };
   }, []);
 
-  const load = useCallback(() => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
+  // The first load shares the copy the dashboard already fetched (same 5-minute cache), instead
+  // of asking the server again; Refresh always fetches a new one.
+  const load = useCallback((fresh: boolean) => {
+    const id = ++request.current;
     setLoading(true);
-    fetchCaliforniaFires(controller.signal).then(
-      (result) => { setData(result); setError(null); },
-      (e: unknown) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Couldn't load fire data."); },
-    ).finally(() => { if (request.current === controller) { setLoading(false); setNow(Date.now()); } });
+    getCaliforniaFires(fresh ? 0 : undefined).then(
+      (result) => { if (request.current === id) { setData(result); setError(null); } },
+      (e: unknown) => { if (request.current === id) setError(e instanceof Error ? e.message : "Couldn't load fire data."); },
+    ).finally(() => { if (request.current === id) { setLoading(false); setNow(Date.now()); } });
   }, []);
 
-  useEffect(() => { load(); return () => request.current?.abort(); }, [load]);
+  useEffect(() => { load(false); return () => { request.current++; }; }, [load]);
 
   // Keep the "updated N min ago" label current.
   useEffect(() => {
@@ -192,13 +205,19 @@ export default function FireMap() {
         .addTo(layer);
       areaMarkers.current.set(area.id, marker);
     });
-    for (const d of data?.detections ?? []) {
+    for (const d of heat) {
+      L.circleMarker([d.latitude, d.longitude], HEAT_STYLE)
+        .bindPopup(detectionPopup(d), { maxWidth: 290 })
+        .bindTooltip(`${escapeHtml(d.kind ? KIND_LABEL[d.kind] : "Heat source")} · ${escapeHtml(placeLabel(d))}`, { direction: "top", offset: [0, -6] })
+        .addTo(layer);
+    }
+    for (const d of fires) {
       L.circleMarker([d.latitude, d.longitude], FIRE_STYLE)
         .bindPopup(detectionPopup(d), { maxWidth: 290 })
         .bindTooltip(escapeHtml(placeLabel(d)), { direction: "top", offset: [0, -6] })
         .addTo(layer);
     }
-  }, [areas, data]);
+  }, [areas, fires, heat]);
 
   const focusArea = (area: FireArea) => {
     const m = map.current;
@@ -209,24 +228,26 @@ export default function FireMap() {
     container.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
   };
 
-  const count = data?.detections.length ?? 0;
+  const count = fires.length;
   const firstLoad = loading && !data;
 
   return <div className="fire-map">
     <div className="fire-map-toolbar">
       <div>
         <span className="kicker">ACTIVE FIRE DETECTIONS · CALIFORNIA</span>
-        <h2>{data ? `${plural(count, "detection")} in ${plural(areas.length, "area")}` : "Satellite fire detections"} <span className="badge badge-orange">{data?.timeRange ?? "Last 24 hours"}</span></h2>
+        <h2>{data ? `${plural(count, "possible fire detection")} in ${plural(areas.length, "area")}` : "Satellite fire detections"} <span className="badge badge-orange">{data?.timeRange ?? "Last 24 hours"}</span></h2>
       </div>
       <div className="fire-map-actions">
         <button className="btn btn-secondary" onClick={showCalifornia}>Show all of California</button>
-        <button className="btn btn-secondary" onClick={load} disabled={loading} aria-label="Refresh fire data">
+        <button className="btn btn-secondary" onClick={() => load(true)} disabled={loading} aria-label="Refresh fire data">
           <span className={loading ? "fire-spin" : ""}><RefreshIcon/></span><span>{loading ? "Refreshing…" : "Refresh"}</span>
         </button>
       </div>
     </div>
 
     {error && data && <div className="fire-alert" role="alert">Refresh failed: {error} Showing the last successful data.</div>}
+    {data && heat.length > 0 && <p className="fire-map-note">{plural(heat.length, "other heat source")} {heat.length === 1 ? "is" : "are"} shown in gray: most likely planned burns, fires already contained, or industrial heat seen at the same spot most days. Select one to see why.</p>}
+    {data?.checks && (!data.checks.incidents || !data.checks.prescribed || !data.checks.history) && <div className="fire-alert" role="status">Some checks that separate planned burns and industrial heat from fires couldn't run, so more detections than usual may be shown as possible fires.</div>}
     {data?.truncated && <div className="fire-alert" role="status">FIRMS returned its maximum of {data.limit.toLocaleString()} records for this area, so some detections may be missing.</div>}
 
     <div className="fire-map-frame">
@@ -235,17 +256,18 @@ export default function FireMap() {
       <div className="fire-legend" aria-label="Map legend">
         <b>Legend</b>
         <span><i className="fire-legend-area"/>Fire area (nearby detections)</span>
-        <span><i className="fire-legend-dot"/>Satellite fire detection (~1 km)</span>
+        <span><i className="fire-legend-dot"/>Possible fire (375 m–1 km pixel)</span>
+        <span><i className="fire-legend-heat"/>Likely planned burn or other heat</span>
         <span><i className="fire-legend-line"/>California boundary</span>
         <small>Click an area or dot for details.</small>
       </div>
 
       {firstLoad && <div className="fire-overlay" role="status"><span className="fire-spin"><RefreshIcon/></span> Loading NASA FIRMS fire detections…</div>}
       {error && !data && !loading && <div className="fire-overlay fire-overlay-error" role="alert">
-        <b>Fire data is unavailable</b><span>{error}</span><button className="btn btn-primary" onClick={load}>Try again</button>
+        <b>Fire data is unavailable</b><span>{error}</span><button className="btn btn-primary" onClick={() => load(true)}>Try again</button>
       </div>}
       {data && count === 0 && !loading && <div className="fire-overlay" role="status">
-        <b>No fire detections in California</b><span>NASA FIRMS reported no MODIS detections inside the state in the {data.timeRange.toLowerCase()}.</span>
+        <b>No possible fires in California</b><span>{heat.length ? `NASA FIRMS satellites saw ${plural(heat.length, "heat source")} in the ${data.timeRange.toLowerCase()}, all most likely planned burns, contained fires, or industrial heat (gray).` : `NASA FIRMS reported no VIIRS or MODIS detections inside the state in the ${data.timeRange.toLowerCase()}.`}</span>
       </div>}
     </div>
 
@@ -264,7 +286,7 @@ export default function FireMap() {
     </div>}
 
     <div className="fire-map-meta">
-      <span>Source: <a href={data?.source.url ?? "https://firms2.modaps.eosdis.nasa.gov/usfs/"} target="_blank" rel="noreferrer">NASA FIRMS (LANCE) US/Canada</a> · WFS layer <code>{data?.source.layer ?? "ms:fires_modis_24hrs"}</code> · FIRMS refreshes about every 15 minutes</span>
+      <span>Source: <a href={data?.source.url ?? "https://firms2.modaps.eosdis.nasa.gov/usfs/"} target="_blank" rel="noreferrer">NASA FIRMS (LANCE) US/Canada</a> · VIIRS and MODIS satellites · FIRMS refreshes about every 15 minutes</span>
       <span>{data ? <>Last retrieved {pacific.format(new Date(data.retrievedAt))} ({ago(data.retrievedAt, now)}) via {data.via}</> : "Not retrieved yet"}</span>
     </div>
   </div>;

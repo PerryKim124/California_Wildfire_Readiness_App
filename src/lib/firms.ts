@@ -98,3 +98,19 @@ export function getCaliforniaFires(maxAgeMs = 5 * 60_000): Promise<FiresResult> 
   }
   return shared.request;
 }
+
+// ---- what a detection most likely is (sorted on the server: supabase/functions/_shared/fireTriage.ts) ----
+import type { FireDetection as Detection, FireKind } from "../../supabase/functions/_shared/firms.ts";
+export type { FireKind } from "../../supabase/functions/_shared/firms.ts";
+
+/** Could be a fire that matters: near an uncontained wildfire, or unexplained. Detections from a
+ *  server without sorting have no kind and always count, so nothing is ever hidden by mistake. */
+export const isThreat = (d: Detection) => d.kind === undefined || d.kind === "wildfire" || d.kind === "unexplained";
+
+export const KIND_LABEL: Record<FireKind, string> = {
+  wildfire: "Near a known wildfire",
+  unexplained: "Possible new fire",
+  contained: "Contained fire",
+  prescribed: "Likely planned burn",
+  steady: "Likely industrial heat",
+};

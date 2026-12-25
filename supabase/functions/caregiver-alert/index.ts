@@ -474,7 +474,7 @@ async function sendCheckin(account: Account, status: CheckinStatus, token: strin
 const NEAR_MILES = 15;
 const FIRE_COOLDOWN = { watch: 24 * HOUR, near: 6 * HOUR };
 type FireLevel = keyof typeof FIRE_COOLDOWN;
-type Detection = { lat: number; lng: number; acquiredAt: string | null; place: string };
+type Detection = { lat: number; lng: number; acquiredAt: string | null; place: string; note: string };
 
 function milesBetween(a: [number, number], b: [number, number]) {
   const rad = Math.PI / 180, dLat = (b[0] - a[0]) * rad, dLng = (b[1] - a[1]) * rad;
@@ -499,8 +499,12 @@ async function loadDetections(publicKey: string): Promise<Detection[]> {
   }
   const body = obj(await response.json().catch(() => null));
   if (!response.ok || !Array.isArray(body.detections)) throw new AlertError(503, `Fire data couldn't be loaded (HTTP ${response.status}).`);
-  return body.detections.map(obj).filter((d) => typeof d.latitude === "number" && typeof d.longitude === "number")
-    .map((d) => ({ lat: d.latitude as number, lng: d.longitude as number, acquiredAt: typeof d.acquiredAt === "string" ? d.acquiredAt : null, place: displayName(obj(d.nearest).name) }));
+  // CHANGE 38: Only detections that could be a threat: near a wildfire that isn't contained, or
+  // unexplained. Planned burns, contained fires and steady industrial heat don't email anyone
+  // (see _shared/fireTriage.ts). Detections without a kind (an older firms-california) all count.
+  const threat = (k: unknown) => k === undefined || k === "wildfire" || k === "unexplained";
+  return body.detections.map(obj).filter((d) => typeof d.latitude === "number" && typeof d.longitude === "number" && threat(d.kind))
+    .map((d) => ({ lat: d.latitude as number, lng: d.longitude as number, acquiredAt: typeof d.acquiredAt === "string" ? d.acquiredAt : null, place: displayName(obj(d.nearest).name), note: d.kind === "wildfire" ? text(d.note) : "" }));
 }
 
 type WatchRow = { userId: string; point: [number, number]; radius: number; profile: Obj };
@@ -552,7 +556,7 @@ function fireEmail(account: string, w: Recipient & { people: string[] }, level: 
   return composeEmail({
     subject: level === "near" ? `Fire detected ${Math.round(miles)} mi from ${account}'s home` : `Fire activity within ${radius} mi of ${account}'s home`,
     greeting: w.name ? `Hi ${w.name},` : "Hi,",
-    lead: `A NASA satellite detected fire activity about ${where}${d.place ? `, near ${d.place}` : ""}${d.acquiredAt ? `, at ${pacificTime(Date.parse(d.acquiredAt))}` : ""}.`,
+    lead: `A NASA satellite detected fire activity about ${where}${d.place ? `, near ${d.place}` : ""}${d.acquiredAt ? `, at ${pacificTime(Date.parse(d.acquiredAt))}` : ""}.${d.note ? ` It's ${d.note.charAt(0).toLowerCase()}${d.note.slice(1)}.` : ""}`,
     sections: [
       { heading: "What this means", items: [
         others.length ? `You're the emergency caregiver for ${listNames(w.people)} in ReadyCA.` : `You're ${account}'s emergency caregiver in ReadyCA.`,

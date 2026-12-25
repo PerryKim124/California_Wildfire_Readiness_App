@@ -7,7 +7,21 @@
 // Requests carry the project's anon key (added by supabase-js), so the default JWT
 // verification stays on.
 
-import { FirmsError, fetchCaliforniaFires } from "../_shared/firms.ts";
+import { FirmsError, fetchCaliforniaFires, type FiresResponse } from "../_shared/firms.ts";
+
+// Each response takes 9 upstream requests (4 satellites now, 3 for the 7-day history, CAL FIRE,
+// WFIGS). FIRMS itself refreshes about every 15 minutes, so a warm function reuses its last answer
+// for 5 minutes, and requests that arrive together share one load.
+const FRESH_MS = 5 * 60_000;
+let cache: { at: number; data: Promise<FiresResponse> } | null = null;
+function fires(): Promise<FiresResponse> {
+  if (cache && Date.now() - cache.at < FRESH_MS) return cache.data;
+  const data = fetchCaliforniaFires(Deno.env.get("FIRMS_MAP_KEY"));
+  const entry = { at: Date.now(), data };
+  cache = entry;
+  data.catch(() => { if (cache === entry) cache = null; }); // never keep a failure
+  return data;
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -28,7 +42,7 @@ Deno.serve(async (req) => {
   if (req.method !== "GET" && req.method !== "POST") return json(405, { error: "Method not allowed." });
 
   try {
-    return json(200, await fetchCaliforniaFires(Deno.env.get("FIRMS_MAP_KEY")));
+    return json(200, await fires());
   } catch (error) {
     const status = error instanceof FirmsError ? error.status : 500;
     const message = error instanceof FirmsError ? error.message : "Unexpected error while loading fire data.";
