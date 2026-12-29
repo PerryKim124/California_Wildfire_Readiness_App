@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { FunctionsHttpError, isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
 import { supabase, authStorageKey, loadProgress, saveProgress } from "./lib/supabase";
 import { CurrentUserContext, FALLBACK_NAME, initialsFor, possessive, useCurrentUser, userFromSession, type CurrentUser } from "./lib/currentUser";
@@ -49,13 +49,15 @@ import MapBoundary from "./MapBoundary";
 import { KIND_LABEL, getCaliforniaFires, isThreat, type FireDetection } from "./lib/firms";
 import { ALERT_ACTIONS, forecastPage, getWeatherAlerts, type WeatherAlert } from "./lib/nwsAlerts";
 import { PERISHABLE, SOON_DAYS, daysUntil, expiringItems, normalizeExpiry } from "./lib/expiry";
-import { NOT_SET_UP, SharingContext, acceptInvite, captureInvite, clearPendingInvite, createInvite, inviteLink, myHouseholdPeople, myInvites, pendingInvite, removeMembership, revokeInvite, saveChoice, savedChoice, setPersonRole, sharedWithMe, useSharing, type Access, type HouseholdPerson, type Invite, type SharedHousehold } from "./lib/sharing";
+import { NOT_SET_UP, SharingContext, acceptInvite, captureInvite, clearPendingInvite, createInvite, inviteLink, isOthersChoice, myHouseholdPeople, myInvites, pendingInvite, removeMembership, revokeInvite, saveChoice, savedChoice, setPersonRole, sharedWithMe, useSharing, type Access, type HouseholdPerson, type Invite, type SharedHousehold } from "./lib/sharing";
 import { getIncidents, type Incident } from "./lib/calfire";
 import { aqiLevel, getAirQuality, type AirQuality } from "./lib/airQuality";
 import { getWind, groupFires, headlineFire, windEffect, LIGHT_WIND_MPH, type FireGroup, type WindEffect, type WindReading, type WindResult } from "./lib/wind";
 import { ZONE_CHECK_MS, getHomeZone, getZoneStatus, parseZone, zoneCode, zonePlaceKey, zoneUrl, type ActiveZone, type HomeZone, type ZoneStatus } from "./lib/evacZone";
 import { compassPoint, describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
 import { activeLocale, useI18n } from "./lib/i18n";
+import { clearTranslationCache } from "./lib/machineTranslate";
+import { householdValues, rememberPersonal, roadsIn } from "./lib/personalText";
 import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
 import "./enhancements.css";
 import "./accessibility.css";
@@ -148,6 +150,12 @@ function App() {
     if (viewingRef.current?.role === "viewer") { setBlockedAt(Date.now()); return; } // shared with view-only access
     householdDirty.current = true; setHousehold(change);
   }, []);
+
+  // Tell the page translator which text is personal, during render so it knows before the text is
+  // on the page. These values are never sent for translation or cached (lib/personalText.ts).
+  useMemo(() => rememberPersonal("household", householdValues(household)), [household]);
+  useMemo(() => rememberPersonal("user", user.signedIn && user.name !== FALLBACK_NAME ? [user.name, user.firstName, user.email] : []), [user]);
+  useMemo(() => rememberPersonal("sharing", [viewing, ...sharedList].flatMap((h) => (h ? [h.ownerName, h.ownerEmail] : []))), [viewing, sharedList]);
 
   // The readiness score is computed from the household profile, never stored as a free number.
   const readiness = useMemo(() => computeReadiness(household), [household]);
@@ -614,7 +622,7 @@ function HouseholdSetup({onComplete}:{onComplete:()=>void}) {
   ];
   const [title,copy,why]=steps[step];
   const removeFrom=<K extends "members"|"pets"|"vehicles"|"contacts">(key:K,id:string)=>update(p=>({...p,[key]:(p[key] as {id:string}[]).filter(x=>x.id!==id)}));
-  const listItem=(id:string,label:string,sub:string,key:"members"|"pets"|"vehicles"|"contacts")=><li key={id}><span className="hh-list-initials">{initials(label)}</span><div><b>{label}</b><small>{sub}</small></div><RemoveButton label={`Remove ${label}`} onClick={()=>removeFrom(key,id)}/></li>;
+  const listItem=(id:string,label:string,sub:ReactNode,key:"members"|"pets"|"vehicles"|"contacts")=><li key={id}><span className="hh-list-initials">{initials(label)}</span><div><b translate="no">{label}</b><small>{sub}</small></div><RemoveButton label={`Remove ${label}`} onClick={()=>removeFrom(key,id)}/></li>;
   const [meetingPoint,setMeetingPoint]=useState(profile.meetingPoint);
   const next=()=>{
     if(step===3)update(p=>({...p,meetingPoint:tidy(meetingPoint)}));
@@ -627,7 +635,7 @@ function HouseholdSetup({onComplete}:{onComplete:()=>void}) {
         <h3>You</h3>
         <form className="hh-form" onSubmit={e=>e.preventDefault()}><label>Name<input value={user.name} disabled title="Change your name in Settings"/></label><label>Type<select value={profile.owner.type} onChange={e=>{const type=e.target.value as MemberType;update(p=>({...p,owner:{...p.owner,type}}))}}>{MEMBER_TYPES.map(t=><option key={t}>{t}</option>)}</select></label><label className="hh-wide">Your support needs<input value={profile.owner.supportNeeds} maxLength={120} placeholder="Optional" onChange={e=>{const supportNeeds=e.target.value;update(p=>({...p,owner:{...p.owner,supportNeeds}}))}}/></label></form>
         <h3>Others in your household</h3>
-        {profile.members.length>0&&<ul className="hh-list">{profile.members.map(m=>listItem(m.id,m.name,`${memberLabel(m)}${m.supportNeeds?` · ${m.supportNeeds}`:""}`,"members"))}</ul>}
+        {profile.members.length>0&&<ul className="hh-list">{profile.members.map(m=>listItem(m.id,m.name,<>{memberLabel(m)}{m.supportNeeds&&<span translate="no"> · {m.supportNeeds}</span>}</>,"members"))}</ul>}
         <MemberForm submitLabel="Add person" onSave={m=>update(p=>({...p,members:[...p.members,m]}))}/>
       </>}
       {step===2&&<>
@@ -640,7 +648,7 @@ function HouseholdSetup({onComplete}:{onComplete:()=>void}) {
       </>}
       {step===3&&<>
         <h3>Emergency contacts</h3>
-        {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=>listItem(c.id,c.name,`${c.kind}${c.detail?` · ${c.detail}`:""}`,"contacts"))}</ul>}
+        {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=>listItem(c.id,c.name,<>{c.kind}{c.detail&&<span translate="no"> · {c.detail}</span>}</>,"contacts"))}</ul>}
         <ContactForm submitLabel="Add contact" kind={profile.contacts.some(c=>c.kind==="Out-of-area contact")?"Emergency contact":"Out-of-area contact"} key={profile.contacts.length} onSave={c=>update(p=>({...p,contacts:[...p.contacts,c]}))}/>
         <h3>Meeting point</h3>
         <form className="hh-form" onSubmit={e=>e.preventDefault()}><label className="hh-wide">Where will everyone meet if separated?<input value={meetingPoint} maxLength={80} placeholder="e.g. Library parking lot on Main St" onChange={e=>setMeetingPoint(e.target.value)}/></label></form>
@@ -791,7 +799,10 @@ function CheckInCard({ onSignIn }: { onSignIn: () => void }) {
 // reload or a dropped connection mid-evacuation doesn't lose them. Home-protection steps follow
 // CAL FIRE's "Ready, Set, Go!" guidance.
 type LeaveTime = 5 | 15 | 30;
-type LeaveStep = { id: string; group: "people" | "grab" | "more" | "home"; text: string; detail?: string; min: LeaveTime };
+/** English with {placeholders}. `vars` are what the household entered (names, medications, places):
+ *  shown as written, never translated. */
+type LeaveText = { text: string; vars?: Record<string, string> };
+type LeaveStep = LeaveText & { id: string; group: "people" | "grab" | "more" | "home"; detail?: LeaveText[]; min: LeaveTime };
 const LEAVE_KEY = "readyca-leave-now";
 const LEAVE_GROUPS: [LeaveStep["group"], string][] = [["people", "Everyone out"], ["grab", "Grab these"], ["more", "If you have a few more minutes"], ["home", "Protect your home, only if there's time"]];
 const HOME_STEPS = [
@@ -817,27 +828,41 @@ function readLeave(): { time: LeaveTime | null; done: string[] } {
 function leaveSteps(p: HouseholdProfile, ownerName: string): LeaveStep[] {
   const out: LeaveStep[] = [];
   const res = (name: string) => p.resources[name];
-  const where = (name: string) => { const r = res(name); return r && r.status !== "missing" && r.location.trim() ? `Kept: ${r.location.trim()}` : undefined; };
-  const people = [{ id: OWNER_ID, name: ownerName || "You", type: p.owner.type, supportNeeds: p.owner.supportNeeds }, ...p.members];
+  const kept = (place: string): LeaveText[] => (place.trim() ? [{ text: "Kept: {place}", vars: { place: place.trim() } }] : []);
+  const where = (name: string) => { const r = res(name); return r && r.status !== "missing" ? kept(r.location) : []; };
+  const people = [{ id: OWNER_ID, name: ownerName, type: p.owner.type, supportNeeds: p.owner.supportNeeds }, ...p.members];
   for (const m of people) {
     const a = personAccess(p.access, m.id);
-    const helper = a.helper && (people.find((x) => x.id === a.helper)?.name ?? a.helper);
-    const needs = [m.supportNeeds.trim(), helper ? `${helper} helps` : ""].filter(Boolean).join(" · ");
-    out.push({ id: `person-${m.id}`, group: "people", min: 5, text: m.id === OWNER_ID ? `${ownerName || "You"}: shoes on, ready to go` : `${m.name}: ready to go`, detail: needs || undefined });
+    const helperPerson = people.find((x) => x.id === a.helper);
+    const helper = helperPerson ? helperPerson.name : a.helper;
+    const detail: LeaveText[] = [];
+    if (m.supportNeeds.trim()) detail.push({ text: "{needs}", vars: { needs: m.supportNeeds.trim() } });
+    if (a.helper) detail.push(helper ? { text: "{name} helps", vars: { name: helper } } : { text: "You help" });
+    out.push({ id: `person-${m.id}`, group: "people", min: 5, detail,
+      ...(m.id !== OWNER_ID ? { text: "{name}: ready to go", vars: { name: m.name } } : ownerName ? { text: "{name}: shoes on, ready to go", vars: { name: ownerName } } : { text: "You: shoes on, ready to go" }) });
   }
-  for (const pet of p.pets) out.push({ id: `pet-${pet.id}`, group: "people", min: 5, text: `${pet.name} (${pet.species.toLowerCase()})${pet.checks.carrier ? ", in the carrier" : ", on a leash or in a carrier"}` });
+  for (const pet of p.pets) out.push({ id: `pet-${pet.id}`, group: "people", min: 5, text: `{name} (${pet.species.toLowerCase()})${pet.checks.carrier ? ", in the carrier" : ", on a leash or in a carrier"}`, vars: { name: pet.name } });
   const meds = [...p.access.medications].sort((a, b) => Number(b.critical) - Number(a.critical));
-  if (meds.length) out.push({ id: "meds", group: "grab", min: 5, text: `Medications: ${meds.map((m) => m.name || "unnamed").join(", ")}`, detail: [meds.some((m) => m.refrigerate) ? "Some need a cooler" : "", meds.some((m) => m.critical) ? "Critical ones first" : ""].filter(Boolean).join(" · ") || undefined });
+  if (meds.length) {
+    out.push({ id: "meds", group: "grab", min: 5, text: "Medications: {names}", vars: { names: meds.map((m) => m.name || "unnamed").join(", ") }, detail: [...(meds.some((m) => m.refrigerate) ? [{ text: "Some need a cooler" }] : []), ...(meds.some((m) => m.critical) ? [{ text: "Critical ones first" }] : [])] });
+  }
   out.push({ id: "basics", group: "grab", min: 5, text: "Phone, charger, keys, wallet, and glasses" });
   if (res("N95 masks")?.status !== "missing") out.push({ id: "n95", group: "grab", min: 5, text: "N95 masks for everyone", detail: where("N95 masks") });
   out.push({ id: "kit", group: "grab", min: 15, text: "Go-bag (72-hour emergency kit)", detail: where("72-hour emergency kit") });
-  for (const d of p.access.devices) out.push({ id: `device-${d.id}`, group: "grab", min: 15, text: `${d.name || d.kind}${d.portable ? "" : " (if it can come)"}`, detail: [d.location.trim() ? `Kept: ${d.location.trim()}` : "", d.powered ? "Bring its charger or batteries" : ""].filter(Boolean).join(" · ") || undefined });
+  for (const d of p.access.devices) out.push({ id: `device-${d.id}`, group: "grab", min: 15, ...(d.name ? { text: d.portable ? "{device}" : "{device} (if it can come)", vars: { device: d.name } } : { text: d.portable ? d.kind : `${d.kind} (if it can come)` }), detail: [...kept(d.location), ...(d.powered ? [{ text: "Bring its charger or batteries" }] : [])] });
   out.push({ id: "water", group: "more", min: 15, text: "Water and snacks", detail: where("Water storage") });
-  out.push({ id: "docs", group: "more", min: 15, text: "ID, insurance, and medical papers", detail: where("Identification copies") ?? where("Insurance documents") ?? where("Medical information") });
+  out.push({ id: "docs", group: "more", min: 15, text: "ID, insurance, and medical papers", detail: ["Identification copies", "Insurance documents", "Medical information"].map(where).find((d) => d.length) });
   out.push({ id: "power", group: "more", min: 15, text: "Power banks and car charger", detail: where("Power banks") });
   out.push({ id: "photos", group: "more", min: 30, text: "Irreplaceable photos, keepsakes, and a change of clothes" });
   HOME_STEPS.forEach((text, i) => out.push({ id: `home-${i}`, group: "home", min: 30, text }));
   return out;
+}
+
+/** Translates a step, leaving what the household entered as written. */
+function LeavePhrase({ text, vars }: LeaveText) {
+  const { t, rich } = useI18n();
+  if (!vars) return <>{t(text)}</>;
+  return <>{rich(text, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, <span translate="no">{v}</span>])))}</>;
 }
 
 function LeaveNow() {
@@ -884,7 +909,7 @@ function LeaveNow() {
               {items.map((s) => <label key={s.id} className={`leave-step ${state.done.includes(s.id) ? "done" : ""}`}>
                 <input type="checkbox" checked={state.done.includes(s.id)} onChange={() => toggle(s.id)}/>
                 <span className="leave-box" aria-hidden="true"><Icon name="check" size={14}/></span>
-                <span><b>{t(s.text)}</b>{s.detail && <small>{s.detail}</small>}</span>
+                <span><b><LeavePhrase text={s.text} vars={s.vars}/></b>{!!s.detail?.length && <small>{s.detail.map((d, i) => <Fragment key={i}>{i > 0 && " · "}<LeavePhrase {...d}/></Fragment>)}</small>}</span>
               </label>)}
             </fieldset>;
           })}
@@ -895,17 +920,17 @@ function LeaveNow() {
         <section className="card leave-where">
           <h2>{t("Where you're going")}</h2>
           {plan?.destination ? <>
-            <p className="leave-dest"><Icon name="pin" size={16}/><span><b>{plan.destination.label.split(",")[0]}</b>{plan.primary && <small>{t("{miles} mi", { miles: plan.primary.miles })}{plan.primary.roads.length ? ` · ${t("via {roads}", { roads: plan.primary.roads.slice(0, 3).join(", ") })}` : ""}</small>}</span></p>
+            <p className="leave-dest"><Icon name="pin" size={16}/><span><b translate="no">{plan.destination.label.split(",")[0]}</b>{plan.primary && <small>{t("{miles} mi", { miles: plan.primary.miles })}{plan.primary.roads.length ? ` · ${t("via {roads}", { roads: plan.primary.roads.slice(0, 3).join(", ") })}` : ""}</small>}</span></p>
             <div className="leave-buttons">
               <Button icon="route" variant="secondary" onClick={() => go("Evacuation")}>{t("Routes and directions")}</Button>
               {online && home && <a className="btn btn-ghost" href={directionsUrl(home, plan.destination, plan.primary?.via ?? null)} target="_blank" rel="noreferrer">{t("Open in Google Maps")} ↗</a>}
             </div>
           </> : <p className="live-note">{t("No destination saved yet.")} <button type="button" className="link-button" onClick={() => go("Evacuation")}>{t("Plan your route")}</button></p>}
-          <p className="leave-meet"><Icon name="users" size={16}/><span><small>{t("Meeting point if you get separated")}</small><b>{profile.meetingPoint.trim() || t("Not set yet")}</b></span></p>
+          <p className="leave-meet"><Icon name="users" size={16}/><span><small>{t("Meeting point if you get separated")}</small><b>{profile.meetingPoint.trim() ? <span translate="no">{profile.meetingPoint.trim()}</span> : t("Not set yet")}</b></span></p>
         </section>
         <CheckInCard onSignIn={() => navigate("/signin")}/>
         {contacts.length > 0 && <section className="card leave-contacts"><h2>{t("Call your contacts")}</h2>
-          <ul>{contacts.map((c) => { const tel = phone(c.detail); return <li key={c.id}><span><b>{c.name}</b><small>{t(c.kind)}</small></span>{tel ? <a className="btn btn-secondary" href={`tel:${tel}`}><Icon name="phone" size={15}/> {c.detail}</a> : <span className="leave-detail">{c.detail}</span>}</li>; })}</ul>
+          <ul>{contacts.map((c) => { const tel = phone(c.detail); return <li key={c.id}><span><b translate="no">{c.name}</b><small>{t(c.kind)}</small></span>{tel ? <a className="btn btn-secondary" translate="no" href={`tel:${tel}`}><Icon name="phone" size={15}/> {c.detail}</a> : <span className="leave-detail" translate="no">{c.detail}</span>}</li>; })}</ul>
         </section>}
         <p className="leave-911"><a href="tel:911" className="btn btn-danger"><Icon name="phone" size={16}/> {t("Call 911")}</a> {t("Check official orders at protect.genasys.com.")}</p>
       </aside>
@@ -1537,7 +1562,7 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
   const online = useOnline();
   const choose = (p: MapPlace) => { onChange(p); setResults(null); setQuery(""); };
   return <div className="place-search">
-    <div className="place-search-head"><label htmlFor={id}>{label}</label><span className={place ? "place-current" : "place-current unset"} title={place?.label}>{place ? place.label : "Not set"}</span></div>
+    <div className="place-search-head"><label htmlFor={id}>{label}</label><span className={place ? "place-current" : "place-current unset"} title={place?.label} translate={place ? "no" : undefined}>{place ? place.label : "Not set"}</span></div>
     <form onSubmit={submit} className="place-search-form">
       <input id={id} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={hint} autoComplete="off"/>
       <button className="btn btn-secondary" disabled={busy || !query.trim() || !online}>{busy ? "Searching…" : "Search"}</button>
@@ -1548,7 +1573,7 @@ function PlaceSearch({ label, hint, place, onChange, picking, onPickOnMap, child
       {children}
     </div>
     {error && <p className="place-search-error" role="alert">{error}</p>}
-    {results && <ul className="place-results" aria-label={`${label} matches`}>{results.map((r) => <li key={`${r.lat},${r.lng}`}><button type="button" onClick={() => choose(r)}><Icon name="pin" size={14}/>{r.label}</button></li>)}</ul>}
+    {results && <ul className="place-results" aria-label={`${label} matches`}>{results.map((r) => <li key={`${r.lat},${r.lng}`}><button type="button" translate="no" onClick={() => choose(r)}><Icon name="pin" size={14}/>{r.label}</button></li>)}</ul>}
   </div>;
 }
 
@@ -1572,6 +1597,7 @@ const STEPS_PREVIEW = 8;
 function DirectionsList({ title, route, tone }: { title: string; route: Route | null; tone: "primary" | "backup" }) {
   const [all, setAll] = useState(false);
   if (!route) return <div className={`directions directions-${tone}`}><h3>{title}</h3><p className="directions-empty">No {tone} route yet.</p></div>;
+  rememberPersonal(`roads-${tone}`, [...route.roads, ...roadsIn(route.steps)]); // also for routes not saved yet
   const long = route.steps.length > STEPS_PREVIEW;
   return <div className={`directions directions-${tone}`}>
     <h3><i className={`evac-legend-line ${tone}`}/>{title}<span>{toMiles(route.meters).toFixed(1)} mi · {formatDuration(route.seconds)}</span></h3>
@@ -1612,7 +1638,7 @@ function RouteDiagram({ routes, home, destination, screen = false }: { routes: R
       <g className="rd-scale"><line x1={pad} x2={pad + barMiles / milesPerPx} y1={H - 14} y2={H - 14}/><text x={pad} y={H - 20}>{barMiles} mi</text></g>
       <text x={W - pad} y={22} className="rd-north">N ↑</text>
     </svg>
-    <figcaption><span><i className="evac-legend-line primary"/>Primary route</span>{routes.backup && <span><i className="evac-legend-line backup"/>Backup route</span>}<span><b>H</b> {home.label}</span><span><b>D</b> {destination.label}</span></figcaption>
+    <figcaption><span><i className="evac-legend-line primary"/>Primary route</span>{routes.backup && <span><i className="evac-legend-line backup"/>Backup route</span>}<span translate="no"><b>H</b> {home.label}</span><span translate="no"><b>D</b> {destination.label}</span></figcaption>
   </figure>;
 }
 
@@ -1750,8 +1776,8 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     <EvacZoneCard/>
 
     {readOnly ? <section className="card evac-setup evac-readonly">
-      <div><span className="setting-label">{"Home (start)"}</span><b>{home?.label ?? "Not set"}</b></div>
-      <div><span className="setting-label">{"Household meeting point"}</span><b>{profile.meetingPoint || "Not set"}</b></div>
+      <div><span className="setting-label">{"Home (start)"}</span><b translate={home ? "no" : undefined}>{home?.label ?? "Not set"}</b></div>
+      <div><span className="setting-label">{"Household meeting point"}</span><b translate={profile.meetingPoint ? "no" : undefined}>{profile.meetingPoint || "Not set"}</b></div>
     </section>
     : <section className="card evac-setup no-print">
       <PlaceSearch label="Home (start)" hint="Street address, city, or ZIP" place={home} onChange={(p) => setPlace("home", p)} picking={pickMode === "home"} onPickOnMap={() => setPickMode(pickMode === "home" ? null : "home")}>
@@ -1768,7 +1794,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     <div className="plan-bar no-print" role="tablist" aria-label="Evacuation plans">
       {plans.map((x) => <button key={x.id} role="tab" aria-selected={x.id === plan?.id} className={`plan-chip ${x.id === plan?.id ? "active" : ""}`} onClick={() => selectPlan(x.id)}>
         <span className={`plan-dot ${x.savedAt ? "saved" : ""}`} aria-hidden="true"/>
-        <span className="plan-chip-text"><b translate="no">{x.name}</b><small>{x.destination ? shortPlace(x.destination) : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
+        <span className="plan-chip-text"><b translate="no">{x.name}</b><small>{x.destination ? <span translate="no">{shortPlace(x.destination)}</span> : "No destination"} · {x.savedAt ? "Saved" : "Not saved"}</small></span>
       </button>)}
       {!readOnly && plans.length < MAX_EVAC_PLANS && <button className="plan-chip plan-add" onClick={addPlan}><Icon name="pin" size={15}/><span className="plan-chip-text"><b>Add destination</b><small>{plans.length ? "Plan for another direction" : "Start your first plan"}</small></span></button>}
     </div>
@@ -1791,7 +1817,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
       <Button variant="secondary" icon="file" onClick={() => window.print()} disabled={!routes}>Print route sheet</Button>
     </div>
 
-    <div className="print-only print-head"><b>ReadyCA evacuation route sheet</b><span>{plan?.name} · {home?.label} → {destination?.label}</span>{profile.meetingPoint && <span>Meeting point: {profile.meetingPoint}</span>}<span>Printed {new Date().toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" })}. Routes don't know about closures; follow official orders.</span></div>
+    <div className="print-only print-head"><b>ReadyCA evacuation route sheet</b><span translate="no">{plan?.name} · {home?.label} → {destination?.label}</span>{profile.meetingPoint && <span>Meeting point: <span translate="no">{profile.meetingPoint}</span></span>}<span>Printed {new Date().toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" })}. Routes don't know about closures; follow official orders.</span></div>
 
     {routes && home && destination && <RouteDiagram routes={routes} home={home} destination={destination}/>}
 
@@ -1825,13 +1851,13 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
           <h2>{planning ? "Planning your routes…" : "No route found"}</h2>
         </> : <>
           <div className="evac-side-badges"><Badge tone={active === "primary" ? "green" : "blue"}>{active.toUpperCase()} ROUTE</Badge>{plan.savedAt ? <Badge tone="green">✓ SAVED</Badge> : <Badge tone="orange">NOT SAVED</Badge>}</div>
-          <h2>Home → {shortPlace(destination)}</h2>
+          <h2>Home → <span translate="no">{shortPlace(destination)}</span></h2>
           <div className="route-metrics"><div><b>{formatDuration(route.seconds)}</b><span>Estimated time (no traffic)</span></div><div><b>{toMiles(route.meters).toFixed(1)} mi</b><span>Distance</span></div></div>
           <RouteFireCheck route={route} fires={fires} firesError={firesError}/>
-          <Info label="Main roads" value={route.roads.join(", ") || "Local streets"}/>
+          <Info label="Main roads" value={route.roads.join(", ") || "Local streets"} personal={route.roads.length > 0}/>
           {active === "backup" && routes?.backupOverlap != null && <Info label="Shared with primary route" value={`${Math.round(routes.backupOverlap * 100)}% of roads`}/>}
           {active === "primary" && !routes?.backup && <Info label="Backup route" value="None found that avoids this road"/>}
-          <Info label="Meeting point" value={profile.meetingPoint || "Not set"}/>
+          <Info label="Meeting point" value={profile.meetingPoint || "Not set"} personal={!!profile.meetingPoint}/>
           <Info label="Evacuating" value={`${plural(1+profile.members.length,"person")} · ${plural(profile.pets.length,"pet")}`}/>
           <div className="button-stack no-print">
             {plan.savedAt
@@ -1848,7 +1874,7 @@ function Evacuation({ onSignIn }: { onSignIn: () => void }) {
     </div>
 
     {routes && <section className="card directions-card">
-      <div className="card-heading"><div><span className="kicker">TURN-BY-TURN</span><h2>Directions to {shortPlace(destination)}</h2><p>Saved with your plan and printed on the route sheet, so you have them if phones or maps aren't working.</p></div></div>
+      <div className="card-heading"><div><span className="kicker">TURN-BY-TURN</span><h2>Directions to <span translate="no">{shortPlace(destination)}</span></h2><p>Saved with your plan and printed on the route sheet, so you have them if phones or maps aren't working.</p></div></div>
       <div className="directions-grid"><DirectionsList title="Primary route" route={routes.primary} tone="primary"/><DirectionsList title="Backup route" route={routes.backup} tone="backup"/></div>
     </section>}
 
@@ -2066,19 +2092,19 @@ function PeopleModule() {
     <div className="module-toolbar"><div><span className="kicker">HOUSEHOLD MAP</span><h3>{plural(members.length,"person")} in this preparedness plan</h3><p>Each person has a role, support needs, and a confirmed go-bag and plan.</p></div><Button onClick={()=>setEditing("new")} disabled={editing==="new"}>Add Person</Button></div>
     <div className="person-grid">{members.map(member=>{
       const isOwner=member.id===OWNER_ID;
-      if(editing===member.id)return <article className="person-card editing" key={member.id}><h4>Edit {isOwner?"your details":member.name}</h4><MemberForm initial={member} isOwner={isOwner} onSave={m=>{saveMember(m);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
+      if(editing===member.id)return <article className="person-card editing" key={member.id}><h4>Edit {isOwner?"your details":<span translate="no">{member.name}</span>}</h4><MemberForm initial={member} isOwner={isOwner} onSave={m=>{saveMember(m);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
       const status=member.planReady?"READY":member.supportNeeds?"NEEDS SUPPORT":"PLAN NEEDED";
       return <article className="person-card" key={member.id} onDragOver={event=>event.preventDefault()} onDrop={()=>{if(draggedRole)assign(draggedRole,member.id);setDraggedRole("")}}>
         <div className={`person-avatar avatar-${member.planReady?"green":member.supportNeeds?"orange":"blue"}`}>{isOwner?user.initials:initials(member.name)}</div>
         <div className="person-title"><div><h4><span translate="no">{member.name}</span>{isOwner&&<small className="you-tag">You</small>}</h4><span>{memberLabel(member)}</span></div><Badge tone={member.planReady?"green":"orange"}>{status}</Badge></div>
-        <div className="person-need"><Icon name={member.supportNeeds?"help":"shield"} size={15}/><span>{member.supportNeeds||"No support needs noted"}</span></div>
+        <div className="person-need"><Icon name={member.supportNeeds?"help":"shield"} size={15}/><span translate={member.supportNeeds?"no":undefined}>{member.supportNeeds||"No support needs noted"}</span></div>
         <div className="person-actions"><button onClick={()=>saveMember({...member,planReady:!member.planReady})}>{member.planReady?"✓ Go-bag & plan ready":"Mark go-bag & plan ready"}</button><button onClick={()=>setEditing(member.id)}>Edit profile</button>{!isOwner&&<button className="danger-link" onClick={()=>removeMember(member.id)}>Remove</button>}</div>
       </article>;
     })}
     {editing==="new"&&<article className="person-card editing"><h4>Add a household member</h4><MemberForm submitLabel="Add person" onSave={m=>{saveMember(m);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>}</div>
-    <section className="role-board"><div className="role-board-head"><div><span className="kicker">EMERGENCY RESPONSIBILITIES</span><h3>Role coverage</h3><p>Drag a responsibility onto a household member card, or select an unassigned role to assign it to {owner.name}. Select an assigned role to clear it.</p></div><div className="coverage-score"><b>{assignedCount}/{ROLES.length}</b><span>complete</span></div></div><div className="role-list">{ROLES.map(role=>{
+    <section className="role-board"><div className="role-board-head"><div><span className="kicker">EMERGENCY RESPONSIBILITIES</span><h3>Role coverage</h3><p>Drag a responsibility onto a household member card, or select an unassigned role to assign it to <span translate="no">{owner.name}</span>. Select an assigned role to clear it.</p></div><div className="coverage-score"><b>{assignedCount}/{ROLES.length}</b><span>complete</span></div></div><div className="role-list">{ROLES.map(role=>{
       const assigned=profile.roles[role];
-      return <button draggable onDragStart={()=>setDraggedRole(role)} onClick={()=>assigned?unassign(role):assign(role,OWNER_ID)} className={assigned?"assigned":""} key={role}><span className="drag-handle">••</span><div><b>{role}</b><small>{assigned?`Assigned to ${nameOf(assigned)}`:"Unassigned · drag to a person"}</small></div>{assigned?<Icon name="check"/>:<Icon name="chevron"/>}</button>;
+      return <button draggable onDragStart={()=>setDraggedRole(role)} onClick={()=>assigned?unassign(role):assign(role,OWNER_ID)} className={assigned?"assigned":""} key={role}><span className="drag-handle">••</span><div><b>{role}</b><small>{assigned?<>Assigned to <span translate="no">{nameOf(assigned)}</span></>:"Unassigned · drag to a person"}</small></div>{assigned?<Icon name="check"/>:<Icon name="chevron"/>}</button>;
     })}</div></section>
   </div>;
 }
@@ -2097,7 +2123,7 @@ function PetsModule() {
   return <div className="pets-module"><div className="module-toolbar"><div><span className="kicker">PET EVACUATION PROFILES</span><h3>Every pet needs a way out</h3><p>Track transportation, medical records, supplies, and a verified emergency contact for each animal.</p></div><Button variant="secondary" onClick={()=>setEditing("new")} disabled={editing==="new"}>Add Pet</Button></div>
     {profile.pets.length===0&&editing!=="new"&&<EmptyState icon="pet" title="No pets added" copy="Add your pets so ReadyCA can plan carriers, supplies, and vehicle space for them."/>}
     <div className="pet-grid">{profile.pets.map(pet=>{
-      if(editing===pet.id)return <article className="pet-card editing" key={pet.id}><h4>Edit {pet.name}</h4><PetForm initial={pet} onSave={p=>{savePet(p);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
+      if(editing===pet.id)return <article className="pet-card editing" key={pet.id}><h4>Edit <span translate="no">{pet.name}</span></h4><PetForm initial={pet} onSave={p=>{savePet(p);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
       const score=petScore(pet);
       return <article className="pet-card" key={pet.id}><RemoveButton label={`Remove ${pet.name}`} onClick={()=>removePet(pet.id)}/><div className={`pet-portrait ${pet.species==="Cat"?"pet-cat":"pet-dog"}`}><Icon name="pet" size={32}/></div><div className="pet-card-head"><div><h4 translate="no">{pet.name}</h4><span>{pet.species}{pet.age!=null?` · ${plural(pet.age,"year")}`:""}</span></div><strong>{score}%</strong></div><div className="progress"><i style={{width:`${score}%`}}/></div>
         <div className="pet-checks">{PET_CHECKS.map(([key,label])=><button className="pet-check" key={key} onClick={()=>toggle(pet,key)} aria-pressed={pet.checks[key]}><span className={pet.checks[key]?"done":"missing"}><Icon name={pet.checks[key]?"check":"close"} size={13}/> {label}</span></button>)}</div>
@@ -2125,7 +2151,7 @@ function TransportationModule() {
     <div className="module-toolbar"><div><span className="kicker">YOUR VEHICLES</span><h3>{plural(profile.vehicles.length,"vehicle")}</h3><p>The first vehicle is your primary evacuation vehicle. Keep fuel or charge above half during fire season.</p></div><Button variant="secondary" onClick={()=>setEditing("new")} disabled={editing==="new"}>Add Vehicle</Button></div>
     {profile.vehicles.length===0&&editing!=="new"&&<EmptyState icon="car" title="No vehicles added" copy="Add a vehicle so ReadyCA can check seating and fuel for your evacuation."/>}
     <div className="vehicle-grid">{profile.vehicles.map((v,i)=>{
-      if(editing===v.id)return <article className="vehicle-card editing" key={v.id}><h4>Edit {v.name}</h4><VehicleForm initial={v} onSave={x=>{saveVehicle(x);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
+      if(editing===v.id)return <article className="vehicle-card editing" key={v.id}><h4>Edit <span translate="no">{v.name}</span></h4><VehicleForm initial={v} onSave={x=>{saveVehicle(x);setEditing(null)}} onCancel={()=>setEditing(null)}/></article>;
       const off=unavailable&&i===0, low=v.level<50;
       const levelLabel=v.power==="Electric"?"BATTERY LEVEL":v.power==="Hybrid"?"FUEL / CHARGE":"FUEL LEVEL";
       return <article className={`vehicle-card ${off?"unavailable":low?"warning":""}`} key={v.id}><RemoveButton label={`Remove ${v.name}`} onClick={()=>removeVehicle(v.id)}/><div className="vehicle-art"><Icon name="car" size={34}/><Badge tone={off?"gray":low?"orange":"green"}>{off?"UNAVAILABLE":low?(v.power==="Electric"?"CHARGE RECOMMENDED":"REFUEL RECOMMENDED"):"EVACUATION READY"}</Badge></div><h4 translate="no">{v.name}</h4><span>{i===0?"Primary":"Backup"} vehicle · {plural(v.seats,"seat")} · {v.power}</span>
@@ -2151,7 +2177,7 @@ function CommunicationModule() {
   return <div className="communication-module"><div className="comm-summary"><div><span className="kicker">COMMUNICATION READINESS</span><b>{a.communication}%</b><p>{stress?"Cell service outage simulated. Text, messaging, and radio backups remain available.":a.communication===100?"Your contact network and meeting point are complete.":"Your contact network has gaps. Complete the items below to make sure everyone can reconnect."}</p></div><div className="comm-checklist">{a.commChecks.map(([label,ready])=><span className={ready?"ready":"missing"} key={label}><Icon name={ready?"check":"close"} size={13}/>{label}</span>)}</div></div>
     <section className="network-builder"><div className="network-head"><div><span className="kicker">COMMUNICATION TREE</span><h3>Your emergency contact network</h3></div><Button variant="secondary" onClick={()=>setAdding("Emergency contact")}>Add Contact</Button></div><ContactGraph profile={profile} ownerName={user.firstName} outage={stress} onAdd={setAdding}/>
       {adding&&<div className="hh-inline"><h4>Add a contact</h4><ContactForm key={adding} kind={adding} submitLabel="Add contact" onSave={addContact} onCancel={()=>setAdding(null)}/></div>}
-      {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=><li key={c.id}><span className="hh-list-initials">{initials(c.name)}</span><div><b translate="no">{c.name}</b><small>{c.kind}{c.detail?` · ${c.detail}`:""}</small></div><RemoveButton label={`Remove ${c.name}`} onClick={()=>removeContact(c.id)}/></li>)}</ul>}
+      {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=><li key={c.id}><span className="hh-list-initials">{initials(c.name)}</span><div><b translate="no">{c.name}</b><small>{c.kind}{c.detail&&<span translate="no"> · {c.detail}</span>}</small></div><RemoveButton label={`Remove ${c.name}`} onClick={()=>removeContact(c.id)}/></li>)}</ul>}
       <form className="hh-form hh-meeting" onSubmit={e=>{e.preventDefault();update(p=>({...p,meetingPoint:tidy(meetingPoint)}))}}><label className="hh-wide">Emergency meeting point<input value={meetingPoint} maxLength={80} placeholder="e.g. Library parking lot on Main St" onChange={e=>setMeetingPoint(e.target.value)}/></label><FormActions submitLabel={profile.meetingPoint&&tidy(meetingPoint)===profile.meetingPoint?"Saved":"Save meeting point"}/></form>
     </section>
     {!hasOutOfArea&&<div className="comm-gap"><span><Icon name="help"/></span><div><b>No out-of-area emergency contact</b><p>Local networks may be congested or unavailable during a regional emergency.</p></div><strong>+4 pts</strong><Button onClick={()=>setAdding("Out-of-area contact")}>Quick fix</Button></div>}
@@ -2210,11 +2236,11 @@ function Household({onSignIn}:{onSignIn:()=>void}) {
               if(editingItem===item.name)return <ResourceEditor key={item.name} name={item.name} state={state} onSave={change=>{setResource(item.name,change);setEditingItem(null)}} onCancel={()=>setEditingItem(null)}/>;
               return <article className={`inventory-item status-${status}`} key={item.name}>
                 <span className="inventory-status">{status==="ready"?<Icon name="check" size={14}/>:status==="attention"?<Icon name="clock" size={14}/>:<Icon name="close" size={14}/>}</span>
-                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${left!=null&&left<0?"attention":status}`}>{left!=null&&left<0?"Expired":status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span>{left!=null&&left>=0&&<span className={`expiry-chip ${left<=SOON_DAYS?"soon":""}`}><Icon name="clock" size={11}/>{left===0?"Expires today":left<=SOON_DAYS?`Expires in ${plural(left,"day")}`:`Expires ${formatDay(state!.expires!)}`}</span>}</div><p><Icon name="pin" size={13}/>{state?.location||(status==="missing"?"Not in inventory":"Storage location not set")}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small>
+                <div className="inventory-item-main"><div><b>{item.name}</b><span className={`status-label ${left!=null&&left<0?"attention":status}`}>{left!=null&&left<0?"Expired":status==="ready"?"Ready":status==="attention"?"Needs attention":"Missing"}</span>{left!=null&&left>=0&&<span className={`expiry-chip ${left<=SOON_DAYS?"soon":""}`}><Icon name="clock" size={11}/>{left===0?"Expires today":left<=SOON_DAYS?`Expires in ${plural(left,"day")}`:`Expires ${formatDay(state!.expires!)}`}</span>}</div><p><Icon name="pin" size={13}/>{state?.location?<span translate="no">{state.location}</span>:status==="missing"?"Not in inventory":"Storage location not set"}</p><small><Icon name="clock" size={12}/>{state?.updatedAt?`Updated ${formatDay(state.updatedAt)}`:item.why}</small>
                   {/* Missing or low supplies link to matching Home Depot products. */}
                   {status!=="ready"&&<ShopForNeeds needs={needsForResource(item.name)} label="Find it"/>}
                 </div>
-                <div className="inventory-quantity"><span>QUANTITY</span><b>{status==="missing"||!state?.quantity?"—":state.quantity}</b></div>
+                <div className="inventory-quantity"><span>QUANTITY</span><b translate="no">{status==="missing"||!state?.quantity?"—":state.quantity}</b></div>
                 {left!=null&&left<0?<button className="inventory-fix" onClick={()=>setEditingItem(item.name)}>Replace</button>:status==="ready"?<button className="inventory-more" onClick={()=>setEditingItem(item.name)}>{PERISHABLE.includes(item.name)&&!state?.expires?"Add expiry date":"Update"}</button>:<button className="inventory-fix" onClick={()=>setResource(item.name,{status:"ready"})}>Mark ready</button>}
               </article>;
             })}</div>}
@@ -2767,11 +2793,12 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
   const people = [{ id: OWNER_ID, name: `${user.firstName || "You"} (you)`, ...profile.owner }, ...profile.members];
   const nameFor = (id: string) => people.find((m) => m.id === id)?.name ?? "Unassigned";
   // Supplies grouped by where they're kept, the question people actually have when leaving.
+  const NO_LOCATION = "Location not recorded";
   const byLocation = new Map<string, string[]>();
   for (const item of ALL_RESOURCES) {
     const r = profile.resources[item.name];
     if (!r || r.status === "missing") continue;
-    const where = r.location.trim() || "Location not recorded";
+    const where = r.location.trim() || NO_LOCATION;
     byLocation.set(where, [...(byLocation.get(where) ?? []), `${item.name}${r.quantity ? ` (${r.quantity})` : ""}${r.status === "attention" ? " · needs attention" : ""}`]);
   }
   const missingSupplies = ALL_RESOURCES.filter((i) => (profile.resources[i.name]?.status ?? "missing") === "missing").map((i) => i.name);
@@ -2852,26 +2879,26 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
             <div className="report-box">
               <h3><Icon name="route" size={16}/> Where we go</h3>
               {plans.length ? plans.map((p) => <div className="report-plan" key={p.id}>
-                <b>{p.name}</b>
-                <span>{p.destination!.label}</span>
+                <b translate="no">{p.name}</b>
+                <span translate="no">{p.destination!.label}</span>
                 <small>Primary: {p.primary!.miles} mi · {formatDuration(p.primary!.minutes * 60)}{p.primary!.roads.length ? ` via ${p.primary!.roads.join(", ")}` : ""}</small>
                 {p.backup ? <small>Backup: {p.backup.miles} mi · {formatDuration(p.backup.minutes * 60)}{p.backup.roads.length ? ` via ${p.backup.roads.join(", ")}` : ""}</small> : <small>No separate backup route found</small>}
               </div>) : <p className="report-missing">No saved evacuation plan. <button className="link-button no-print" onClick={() => go("Evacuation")}>Plan your routes</button></p>}
-              <div className="report-kv"><span>Meeting point</span><b>{profile.meetingPoint || <em>Not set</em>}</b></div>
+              <div className="report-kv"><span>Meeting point</span><b>{profile.meetingPoint ? <span translate="no">{profile.meetingPoint}</span> : <em>Not set</em>}</b></div>
             </div>
             <div className="report-box">
               <h3><Icon name="phone" size={16}/> Who to contact</h3>
-              {profile.contacts.length ? <ul className="report-list">{profile.contacts.map((c) => <li key={c.id}><b translate="no">{c.name}</b><span>{c.kind}{c.detail ? ` · ${c.detail}` : ""}</span></li>)}</ul> : <p className="report-missing">No contacts saved.</p>}
+              {profile.contacts.length ? <ul className="report-list">{profile.contacts.map((c) => <li key={c.id}><b translate="no">{c.name}</b><span>{c.kind}{c.detail && <span translate="no"> · {c.detail}</span>}</span></li>)}</ul> : <p className="report-missing">No contacts saved.</p>}
               {!profile.contacts.some((c) => c.kind === "Out-of-area contact") && <p className="report-missing">Add an out-of-area contact: local phone lines often jam during a regional emergency.</p>}
             </div>
             <div className="report-box">
               <h3><Icon name="users" size={16}/> Who's evacuating</h3>
-              <ul className="report-list">{people.map((m) => <li key={m.id}><b translate="no">{m.name}</b><span>{memberLabel(m)}{m.supportNeeds ? ` · Needs: ${m.supportNeeds}` : ""}</span><i className={m.planReady ? "ok" : "todo"}>{m.planReady ? "Ready" : "Not confirmed"}</i></li>)}
+              <ul className="report-list">{people.map((m) => <li key={m.id}><b translate="no">{m.name}</b><span>{memberLabel(m)}{m.supportNeeds && <> · Needs: <span translate="no">{m.supportNeeds}</span></>}</span><i className={m.planReady ? "ok" : "todo"}>{m.planReady ? "Ready" : "Not confirmed"}</i></li>)}
                 {profile.pets.map((pet) => { const todo = PET_CHECKS.filter(([k]) => !pet.checks[k]).map(([, l]) => l.toLowerCase()); return <li key={pet.id}><b translate="no">{pet.name}</b><span>{pet.species}{todo.length ? ` · Still needs: ${todo.join(", ")}` : ""}</span><i className={todo.length ? "todo" : "ok"}>{todo.length ? "Not ready" : "Ready"}</i></li>; })}</ul>
             </div>
             <div className="report-box">
               <h3><Icon name="shield" size={16}/> Who does what</h3>
-              <ul className="report-list">{ROLES.map((role) => <li key={role}><b>{role}</b><span>{profile.roles[role] ? nameFor(profile.roles[role]) : <em>Unassigned</em>}</span></li>)}</ul>
+              <ul className="report-list">{ROLES.map((role) => <li key={role}><b>{role}</b><span>{profile.roles[role] ? <span translate="no">{nameFor(profile.roles[role])}</span> : <em>Unassigned</em>}</span></li>)}</ul>
             </div>
             <div className="report-box">
               <h3><Icon name="car" size={16}/> Vehicles</h3>
@@ -2884,7 +2911,7 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
             </div>
             <div className="report-box report-box-wide" id="where-supplies">
               <h3><Icon name="box" size={16}/> Where supplies are</h3>
-              {byLocation.size ? <ul className="report-list">{[...byLocation].map(([where, items]) => <li key={where}><b>{where}</b><span>{items.join(", ")}</span></li>)}</ul> : <p className="report-missing">No supplies recorded yet.</p>}
+              {byLocation.size ? <ul className="report-list">{[...byLocation].map(([where, items]) => <li key={where}><b translate={where === NO_LOCATION ? undefined : "no"}>{where}</b><span>{items.join(", ")}</span></li>)}</ul> : <p className="report-missing">No supplies recorded yet.</p>}
               {missingSupplies.length > 0 && <p className="report-missing">Still missing: {missingSupplies.join(", ")}.</p>}
             </div>
           </div>
@@ -2927,7 +2954,7 @@ function Report({ score, embedded = false }: { score: number; embedded?: boolean
         </ReportSection>
 
         {firstPlan && <ReportSection kicker="TURN-BY-TURN" title={`Directions: ${firstPlan.name}`} className="report-directions">
-          <p className="report-note">From {profile.evacuation.home?.label} to {firstPlan.destination!.label}. Saved {formatSavedAt(firstPlan.savedAt!)}. Routes don't know about closures; follow officials' directions.</p>
+          <p className="report-note">From <span translate="no">{profile.evacuation.home?.label}</span> to <span translate="no">{firstPlan.destination!.label}</span>. Saved {formatSavedAt(firstPlan.savedAt!)}. Routes don't know about closures; follow officials' directions.</p>
           <div className="directions-grid"><DirectionsList title="Primary route" route={fromSavedRoute(firstPlan.primary!)} tone="primary"/><DirectionsList title="Backup route" route={firstPlan.backup ? fromSavedRoute(firstPlan.backup) : null} tone="backup"/></div>
         </ReportSection>}
 
@@ -3091,7 +3118,7 @@ function useNotices(): Notice[] {
   if (prefs.planReminders && expiring.length) {
     const expired = expiring.filter((i) => i.days < 0);
     // New id whenever the list changes, so a newly expiring item shows as unread.
-    out.push({ id: `expiry-${expiring.map((i) => `${i.key}:${i.expires}`).join(",")}`, tone: expired.length ? "action" : "info", icon: "clock", page: expiring[0].page, title: expired.length ? tn(expired.length, "{n} item has expired", "{n} items have expired") : tn(expiring.length, "{n} item expires this month", "{n} items expire this month"), copy: expiring.slice(0, 3).map((i) => t(i.name)).join(", ") + (expiring.length > 3 ? "…" : "") });
+    out.push({ id: `expiry-${expiring.map((i) => `${i.key}:${i.expires}`).join(",")}`, tone: expired.length ? "action" : "info", icon: "clock", page: expiring[0].page, title: expired.length ? tn(expired.length, "{n} item has expired", "{n} items have expired") : tn(expiring.length, "{n} item expires this month", "{n} items expire this month"), copy: expiring.slice(0, 3).map((i) => (i.kind === "medication" ? i.name : t(i.name))).join(", ") + (expiring.length > 3 ? "…" : "") });
   }
   if (prefs.planReminders) for (const task of readiness.next.slice(0, 2)) out.push({ id: `task-${task.id}`, tone: "action", icon: CATEGORY_ICON[task.category], page: "Preparedness Plan", title: t(task.title), copy: `${t(task.why)} ${t("Worth +{n} points.", { n: scoreGain(readiness, task) })}` });
   const h = profile.plan.history;
@@ -3177,7 +3204,7 @@ function ExpiryCard() {
     <div className="card-heading"><div><span className="kicker">{t("CHECK YOUR SUPPLIES")}</span><h2 id="expiry-title">{expired ? tn(expired, "{n} item has expired", "{n} items have expired") : tn(items.length, "{n} item expires this month", "{n} items expire this month")}</h2></div></div>
     <ul className="expiry-list">{items.slice(0, 5).map((i) => <li key={i.key}>
       <span className={`expiry-chip ${i.days < 0 ? "expired" : "soon"}`}><Icon name="clock" size={11}/>{i.days < 0 ? t("Expired") : i.days === 0 ? t("Today") : tn(i.days, "{n} day", "{n} days")}</span>
-      <b>{t(i.name)}</b><small>{t(i.kind === "medication" ? "Medication" : "Supplies")}</small>
+      <b translate={i.kind === "medication" ? "no" : undefined}>{i.kind === "medication" ? i.name : t(i.name)}</b><small>{t(i.kind === "medication" ? "Medication" : "Supplies")}</small>
       <button type="button" className="link-button" onClick={() => go(i.page === "Accessibility" ? "Accessibility" : "My Household")}>{t(i.days < 0 ? "Replace" : "Update")}</button>
     </li>)}</ul>
     {items.length > 5 && <p className="live-note">{tn(items.length - 5, "And {n} more.", "And {n} more.")}</p>}
@@ -3641,6 +3668,8 @@ function useAccessPeople(): AccessPerson[] {
   const { profile } = useHousehold();
   return [{ id: OWNER_ID, name: user.firstName, supportNeeds: profile.owner.supportNeeds }, ...profile.members.map((m) => ({ id: m.id, name: m.name, supportNeeds: m.supportNeeds }))];
 }
+/** personName for the page: "(you)" is translated, the name isn't. */
+const PersonName = ({ people, id }: { people: AccessPerson[]; id: string }) => { const name = people.find((p) => p.id === id)?.name ?? ""; return <><span translate="no">{name || (id === OWNER_ID ? "You" : "")}</span>{id === OWNER_ID && " (you)"}</>; };
 const personName = (people: AccessPerson[], id: string) => (id === OWNER_ID ? `${people[0]?.name ?? "You"} (you)` : people.find((p) => p.id === id)?.name ?? "");
 const accessTone = (v: number): "green" | "blue" | "orange" => (v >= 80 ? "green" : v >= 50 ? "blue" : "orange");
 
@@ -3731,14 +3760,14 @@ function AbilityEvacuation({ plan, people, a, setAccess }: AccessCtx) {
     <div className="access-people" role="group" aria-label="Choose a person">{people.map((p) => {
       const n = personAccess(plan, p.id).needs.length;
       return <button type="button" key={p.id} aria-pressed={selected === p.id} className={selected === p.id ? "active" : ""} onClick={() => setSelected(p.id)}>
-        <span className="access-avatar">{initials(p.name)}</span><span><b>{personName(people, p.id)}</b><small>{n ? `${plural(n, "need")} · leave ${a.leadMinutes(p.id)} min earlier` : p.supportNeeds ? "Support needs noted" : "No access needs"}</small></span>
+        <span className="access-avatar">{initials(p.name)}</span><span><b><PersonName people={people} id={p.id}/></b><small>{n ? `${plural(n, "need")} · leave ${a.leadMinutes(p.id)} min earlier` : p.supportNeeds ? "Support needs noted" : "No access needs"}</small></span>
       </button>;
     })}</div>
 
     <div className="access-split">
       <section className="card access-card">
         <div className="card-heading"><div><span className="kicker">ACCESS NEEDS</span><h3>{personName(people, person.id)}</h3><p>Select everything that applies. Each choice adds steps, time, and the right alerts to the plan.</p></div></div>
-        {suggested.length > 0 && <div className="access-suggest"><Icon name="spark" size={15}/><span>From the household profile ("{person.supportNeeds}"):</span>{suggested.map((n) => <button type="button" key={n} onClick={() => toggleNeed(n)}>+ {needInfo(n).short}</button>)}</div>}
+        {suggested.length > 0 && <div className="access-suggest"><Icon name="spark" size={15}/><span>From the household profile ("<span translate="no">{person.supportNeeds}</span>"):</span>{suggested.map((n) => <button type="button" key={n} onClick={() => toggleNeed(n)}>+ {needInfo(n).short}</button>)}</div>}
         <div className="need-grid">{NEEDS.map((n) => <button type="button" key={n.id} aria-pressed={pa.needs.includes(n.id)} className={`need-chip ${pa.needs.includes(n.id) ? "on" : ""}`} onClick={() => toggleNeed(n.id)}>
           <span className="need-check">{pa.needs.includes(n.id) && <Icon name="check" size={13}/>}</span>{n.label}
         </button>)}</div>
@@ -3773,7 +3802,7 @@ function AbilityEvacuation({ plan, people, a, setAccess }: AccessCtx) {
     </div>
 
     {order.length > 0 && <section className="card access-card"><div className="card-heading"><div><span className="kicker">HOUSEHOLD SEQUENCE</span><h3>Who to help first</h3><p>When a Warning is issued, start with the people who need the most time.</p></div></div>
-      <ol className="access-order">{order.map((p) => { const x = personAccess(plan, p.id); return <li key={p.id}><b>{personName(people, p.id)}</b><span>{x.needs.map((n) => needInfo(n).short).join(", ")}</span><span>{x.helper ? `Helper: ${personName(people, x.helper) || x.helper}` : "No helper"}</span><strong>~{a.leadMinutes(p.id)} min</strong></li>; })}</ol>
+      <ol className="access-order">{order.map((p) => { const x = personAccess(plan, p.id); return <li key={p.id}><b><PersonName people={people} id={p.id}/></b><span>{x.needs.map((n) => needInfo(n).short).join(", ")}</span><span>{x.helper ? <>Helper: <span translate="no">{personName(people, x.helper) || x.helper}</span></> : "No helper"}</span><strong>~{a.leadMinutes(p.id)} min</strong></li>; })}</ol>
     </section>}
   </div>;
 }
@@ -3788,7 +3817,7 @@ function CaregiverTab({ plan, people, a, setAccess }: AccessCtx) {
     <div className="access-people" role="group" aria-label="Choose who needs a caregiver">{people.map((p) => {
       const c = personAccess(plan, p.id).caregiver;
       return <button type="button" key={p.id} aria-pressed={person.id === p.id} className={person.id === p.id ? "active" : ""} onClick={() => setSelected(p.id)}>
-        <span className="access-avatar">{initials(p.name)}</span><span><b>{personName(people, p.id)}</b><small>{c.name.trim() || c.email.trim() ? `Caregiver: ${c.name.trim() || c.email.trim()}` : "No caregiver yet"}</small></span>
+        <span className="access-avatar">{initials(p.name)}</span><span><b><PersonName people={people} id={p.id}/></b><small>{c.name.trim() || c.email.trim() ? <>Caregiver: <span translate="no">{c.name.trim() || c.email.trim()}</span></> : "No caregiver yet"}</small></span>
       </button>;
     })}</div>
     {/* The key gives each person a fresh card, so one person's result never shows on another's. */}
@@ -3856,7 +3885,7 @@ function CaregiverAlerts({ personId, personLabel, caregiver, setAccess }: { pers
   };
 
   return <section className="card access-card">
-    <div className="card-heading"><div><span className="kicker">CAREGIVER ALERTS</span><h3>Caregiver for {personLabel}</h3><p>Optional. Choose someone to help in an emergency, and let them know by email. The email never includes medical notes, medications, or an address.</p></div></div>
+    <div className="card-heading"><div><span className="kicker">CAREGIVER ALERTS</span><h3>Caregiver for <span translate="no">{personLabel}</span></h3><p>Optional. Choose someone to help in an emergency, and let them know by email. The email never includes medical notes, medications, or an address.</p></div></div>
     <div className="hh-form access-form">
       <label>Caregiver name<input value={caregiver.name} maxLength={60} autoComplete="off" placeholder="e.g. Maria Lopez" onChange={(e) => edit({ name: e.target.value })}/></label>
       <label>Relationship<input value={caregiver.relationship} maxLength={60} autoComplete="off" placeholder="e.g. Daughter, neighbor" onChange={(e) => edit({ relationship: e.target.value })}/></label>
@@ -3898,7 +3927,7 @@ function SensoryAlerts({ plan, people, setAccess }: AccessCtx) {
     {withNeeds.length > 0 && <section className="card access-card"><div className="card-heading"><div><span className="kicker">WHO NEEDS WHAT</span><h3>Alert channels by person</h3><p>Based on each person's access needs. Make sure every listed channel reaches them.</p></div></div>
       <div className="alert-matrix">{withNeeds.map((p) => {
         const channels = [...new Set(personAccess(plan, p.id).needs.flatMap((n) => needInfo(n).alerts))];
-        return <div key={p.id} className="alert-row"><b>{personName(people, p.id)}</b><div>{channels.length ? channels.map((c) => <span key={c} className="alert-chip"><Icon name={channelFor[c][1]} size={13}/>{channelFor[c][0]}</span>) : <span className="alert-chip">Standard alerts</span>}</div></div>;
+        return <div key={p.id} className="alert-row"><b><PersonName people={people} id={p.id}/></b><div>{channels.length ? channels.map((c) => <span key={c} className="alert-chip"><Icon name={channelFor[c][1]} size={13}/>{channelFor[c][0]}</span>) : <span className="alert-chip">Standard alerts</span>}</div></div>;
       })}</div>
     </section>}
 
@@ -3945,11 +3974,11 @@ function MedicalEquipment({ plan, people, a, setAccess }: AccessCtx) {
         if (editing === d.id) return <article key={d.id} className="device-card editing"><DeviceForm initial={d} people={people} onSave={save} onCancel={() => setEditing(null)}/></article>;
         const hours = d.backupHours ?? 0, ok = hours >= BACKUP_TARGET_HOURS, stale = isStale(d.checkedAt);
         return <article key={d.id} className="device-card">
-          <div className="device-head"><span className="access-area-icon"><Icon name={d.powered ? "plug" : "access"}/></span><div><b>{d.name || d.kind}</b><small>{d.name ? `${d.kind} · ` : ""}{personName(people, d.personId) || "Unassigned"}</small></div>
+          <div className="device-head"><span className="access-area-icon"><Icon name={d.powered ? "plug" : "access"}/></span><div><b translate={d.name ? "no" : undefined}>{d.name || d.kind}</b><small>{d.name ? `${d.kind} · ` : ""}{personName(people, d.personId) ? <span translate="no">{personName(people, d.personId)}</span> : "Unassigned"}</small></div>
             <div className="device-badges">{d.powered && <Badge tone={ok ? "green" : "orange"}>{ok ? "POWER READY" : "NEEDS POWER"}</Badge>}{!d.portable && <Badge tone="gray">NOT PORTABLE</Badge>}</div></div>
-          {d.powered && <div className="runtime"><div className="runtime-label"><span>Backup runtime</span><b>{hours ? `${hours} h` : "Not set"} <small>/ {BACKUP_TARGET_HOURS} h goal</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={BACKUP_TARGET_HOURS} aria-valuenow={Math.min(hours, BACKUP_TARGET_HOURS)} aria-label="Backup runtime"><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (hours / BACKUP_TARGET_HOURS) * 100)}%` }}/></div>{d.backupPower && <small>{d.backupPower}</small>}</div>}
+          {d.powered && <div className="runtime"><div className="runtime-label"><span>Backup runtime</span><b>{hours ? `${hours} h` : "Not set"} <small>/ {BACKUP_TARGET_HOURS} h goal</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={BACKUP_TARGET_HOURS} aria-valuenow={Math.min(hours, BACKUP_TARGET_HOURS)} aria-label="Backup runtime"><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (hours / BACKUP_TARGET_HOURS) * 100)}%` }}/></div>{d.backupPower && <small translate="no">{d.backupPower}</small>}</div>}
           <p className="device-pack"><Icon name="box" size={13}/><span><b>Pack with it:</b> {deviceInfo(d.kind).pack}</span></p>
-          {d.location && <p className="device-pack"><Icon name="pin" size={13}/><span>{d.location}</span></p>}
+          {d.location && <p className="device-pack"><Icon name="pin" size={13}/><span translate="no">{d.location}</span></p>}
           {!d.portable && <p className="device-pack"><Icon name="help" size={13}/><span>Won't fit in your vehicle: plan a portable backup or where to get one.</span></p>}
           <div className="person-actions"><button type="button" onClick={() => save({ ...d, checkedAt: todayISO() })}>{stale ? "Mark checked today" : `✓ Checked ${formatDay(d.checkedAt!)}`}</button><button type="button" onClick={() => setEditing(d.id)}>Edit</button><button type="button" className="danger-link" onClick={() => remove(d.id)}>Remove</button></div>
         </article>;
@@ -4005,7 +4034,7 @@ function VitalMedications({ plan, people, setAccess }: AccessCtx) {
         if (editing === m.id) return <article key={m.id} className="med-row editing"><MedicationForm initial={m} people={people} onSave={save} onCancel={() => setEditing(null)}/></article>;
         const goal = m.critical ? MED_GOAL_DAYS : MED_MIN_DAYS, days = m.daysOnHand ?? 0, ok = days >= goal;
         return <article key={m.id} className={`med-row ${ok ? "" : "short"}`}>
-          <div className="med-main"><b>{m.name}</b><small>{[personName(people, m.personId), m.dose, m.schedule].filter(Boolean).join(" · ")}</small>
+          <div className="med-main"><b translate="no">{m.name}</b><small translate="no">{[personName(people, m.personId), m.dose, m.schedule].filter(Boolean).join(" · ")}</small>
             <div className="med-badges">{m.critical && <Badge tone="orange">CRITICAL</Badge>}{m.refrigerate && <Badge tone="blue">KEEP COLD</Badge>}{m.expires && (() => { const left = daysUntil(m.expires); return <span className={`expiry-chip ${left < 0 ? "expired" : left <= SOON_DAYS ? "soon" : ""}`}><Icon name="clock" size={11}/>{left < 0 ? "Expired" : left === 0 ? "Expires today" : left <= SOON_DAYS ? `Expires in ${plural(left, "day")}` : `Expires ${formatDay(m.expires)}`}</span>; })()}</div></div>
           <div className="med-supply"><div className="runtime-label"><span>On hand</span><b>{m.daysOnHand == null ? "Not set" : plural(days, "day")} <small>/ {goal}</small></b></div><div className="progress" role="meter" aria-valuemin={0} aria-valuemax={goal} aria-valuenow={Math.min(days, goal)} aria-label={`${m.name} supply`}><i className={ok ? "" : "warn"} style={{ width: `${Math.min(100, (days / goal) * 100)}%` }}/></div>
             {!ok && <small className="med-warn">Ask about an early refill: {goal - days} more {goal - days === 1 ? "day" : "days"} needed.</small>}</div>
@@ -4023,11 +4052,11 @@ function VitalMedications({ plan, people, setAccess }: AccessCtx) {
       <h1>Vital medication &amp; equipment card</h1>
       <p>Printed {new Date().toLocaleDateString(activeLocale, { month: "long", day: "numeric", year: "numeric" })} from ReadyCA. Show to shelter staff, pharmacists, or emergency responders.</p>
       {byPerson.map(({ p, meds, access }) => <section key={p.id}>
-        <h2>{p.name}</h2>
-        {access.medicalNotes && <p><b>Allergies &amp; conditions:</b> {access.medicalNotes}</p>}
+        <h2 translate="no">{p.name}</h2>
+        {access.medicalNotes && <p><b>Allergies &amp; conditions:</b> <span translate="no">{access.medicalNotes}</span></p>}
         {access.needs.length > 0 && <p><b>Access needs:</b> {access.needs.map((n) => needInfo(n).label).join("; ")}</p>}
         {meds.length > 0 && <table><thead><tr><th>Medication</th><th>Dose</th><th>When</th><th>Rx #</th><th>Pharmacy</th><th>Prescriber</th></tr></thead>
-          <tbody>{meds.map((m) => <tr key={m.id}><td>{m.name}{m.critical ? " (critical)" : ""}{m.refrigerate ? " (refrigerate)" : ""}</td><td>{m.dose}</td><td>{m.schedule}</td><td>{m.rxNumber}</td><td>{m.pharmacy}</td><td>{m.prescriber}</td></tr>)}</tbody></table>}
+          <tbody>{meds.map((m) => <tr key={m.id}><td><span translate="no">{m.name}</span>{m.critical ? " (critical)" : ""}{m.refrigerate ? " (refrigerate)" : ""}</td><td translate="no">{m.dose}</td><td translate="no">{m.schedule}</td><td translate="no">{m.rxNumber}</td><td translate="no">{m.pharmacy}</td><td translate="no">{m.prescriber}</td></tr>)}</tbody></table>}
         {devicesFor(p.id).length > 0 && <p><b>Medical equipment:</b> {devicesFor(p.id).map((d) => d.name || d.kind).join("; ")}</p>}
       </section>)}
     </div>
@@ -4072,6 +4101,7 @@ function deviceData(userId?: string): Record<string, unknown> {
     for (const key of Object.keys(localStorage)) {
       if (!key.startsWith("readyca-") || key.startsWith("readyca-mt-") || key === "readyca-offline-plan") continue;
       if (key.startsWith("readyca-read-") && key !== readStore.key(userId ?? "guest")) continue;
+      if (isOthersChoice(key, userId)) continue; // names a household owner and their email
       const value = localStorage.getItem(key) ?? "";
       try { out[key] = JSON.parse(value); } catch { out[key] = value; }
     }
@@ -4080,7 +4110,10 @@ function deviceData(userId?: string): Record<string, unknown> {
 }
 /** Removes personal records after an account is deleted. Display settings stay, like language and theme. */
 function clearAccountFromDevice(userId: string) {
-  try { for (const key of [readStore.key(userId), "readyca-offline-plan", "readyca-alerted", "readyca-game-stats", "readyca-game-best"]) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+  try { for (const key of [readStore.key(userId), "readyca-offline-plan", "readyca-alerted", "readyca-game-stats", "readyca-game-best", LEAVE_KEY]) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+  saveChoice(userId, null); // names the owner of a household shared with this account
+  clearPendingInvite();
+  clearTranslationCache();
 }
 
 function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
@@ -4095,7 +4128,7 @@ function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSign
   useEffect(() => { setStatus(null); }, [user.email]);
   const { readOnly } = useOffline();
   if (readOnly) return <SettingsSection id="account" icon="users" title="Account" copy="Your name, sign-in email, and password.">
-    <div className="settings-inline"><div><b>{user.name}</b><small>{t("You're offline. Reconnect to change your name or password.")}</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
+    <div className="settings-inline"><div><b translate="no">{user.name}</b><small>{t("You're offline. Reconnect to change your name or password.")}</small></div><Button variant="secondary" onClick={onSignOut}>Sign out</Button></div>
   </SettingsSection>;
   if (!user.signedIn) return <SettingsSection id="account" icon="users" title="Account" copy="Sign in to save your household, plans, and progress across devices.">
     <div className="account-guest"><div className="avatar">{user.initials}</div><div><b>{t("You're browsing as a guest")}</b><small>{t("The sample household resets when you leave. Sign in or create an account to keep your own plan.")}</small></div><Button onClick={onSignIn}>Sign in</Button></div>
@@ -4159,7 +4192,7 @@ function SharingSettings({ userId, flash }: { userId?: string; flash: (text: str
   useEffect(() => {
     if (!usable || viewing) return;
     let cancelled = false;
-    Promise.all([myHouseholdPeople(), myInvites()]).then(([p, i]) => { if (!cancelled) { setPeople(p); setInvites(i); setError(null); } }, (e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : "Sharing couldn't be loaded."); });
+    Promise.all([myHouseholdPeople(), myInvites()]).then(([p, i]) => { if (!cancelled) { rememberPersonal("people", p.flatMap((x) => [x.name, x.email])); setPeople(p); setInvites(i); setError(null); } }, (e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : "Sharing couldn't be loaded."); });
     return () => { cancelled = true; };
   }, [usable, viewing, tick]);
   const run = async (fn: () => Promise<unknown>, done?: string) => {
@@ -4187,7 +4220,7 @@ function SharingSettings({ userId, flash }: { userId?: string; flash: (text: str
       <ul className="share-list">
         <li className={!viewing ? "current" : ""}><span><b>{t("My household")}</b><small>{t("Yours")}</small></span>{viewing ? <Button variant="secondary" onClick={() => open(null)}>Open</Button> : <span className="share-open">{t("Open now")}</span>}</li>
         {shared.map((h) => <li key={h.ownerId} className={viewing?.ownerId === h.ownerId ? "current" : ""}>
-          <span><b>{t("{name}'s household", { name: h.ownerName })}</b><small>{h.ownerEmail}{h.ownerEmail ? " · " : ""}{roleLabel(h.role)}</small></span>
+          <span><b>{t("{name}'s household", { name: h.ownerName })}</b><small><span translate="no">{h.ownerEmail}</span>{h.ownerEmail ? " · " : ""}{roleLabel(h.role)}</small></span>
           <span className="share-actions">{viewing?.ownerId === h.ownerId ? <span className="share-open">{t("Open now")}</span> : <Button variant="secondary" onClick={() => open(h)}>Open</Button>}
             <button type="button" className="danger-link" disabled={busy} onClick={() => { if (!window.confirm(t("Leave {name}'s household? You'll need a new invite to see it again.", { name: h.ownerName }))) return; void run(async () => { await removeMembership(h.ownerId, userId!); if (viewing?.ownerId === h.ownerId) open(null); refresh(); }, "You left that household."); }}>{t("Leave")}</button></span>
         </li>)}
@@ -4209,7 +4242,7 @@ function SharingSettings({ userId, flash }: { userId?: string; flash: (text: str
           <span className="share-actions"><Button variant="secondary" onClick={() => share(i.code)}>Copy link</Button><button type="button" className="danger-link" disabled={busy} onClick={() => run(() => revokeInvite(i.code), "Invite link revoked.")}>{t("Revoke")}</button></span></li>)}</ul></div>}
       <div className="share-block"><h3>{t("People with access")}</h3>
         {people === null && !error ? <p className="live-note">{t("Loading…")}</p>
-          : people && people.length ? <ul className="share-list">{people.map((p) => <li key={p.id}><span><b>{p.name}</b><small>{p.email}</small></span>
+          : people && people.length ? <ul className="share-list">{people.map((p) => <li key={p.id}><span translate="no"><b>{p.name}</b><small>{p.email}</small></span>
             <span className="share-actions"><select aria-label={t("Access for {name}", { name: p.name })} value={p.role} disabled={busy} onChange={(e) => run(() => setPersonRole(p.id, e.target.value as Access), "Access updated.")}><option value="viewer">{t("Can view")}</option><option value="editor">{t("Can edit")}</option></select>
               <button type="button" className="danger-link" disabled={busy} onClick={() => { if (window.confirm(t("Remove {name}'s access to your household?", { name: p.name }))) void run(() => removeMembership(userId!, p.id), "Access removed."); }}>{t("Remove")}</button></span></li>)}</ul>
           : people && <p className="live-note">{tn(0, "Only you can see your household.", "Only you can see your household.")}</p>}
@@ -4339,6 +4372,7 @@ function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: s
 }
 
 function PageTitle({kicker,title,copy}:{kicker:string;title:string;copy:string}){const{t}=useI18n();return <section className="page-title"><span className="kicker">{t(kicker)}</span><h1>{t(title)}</h1><p>{t(copy)}</p></section>}
-function Info({label,value}:{label:string;value:string}){const{t}=useI18n();return <div className="info-row"><span>{t(label)}</span><b>{t(value)}</b></div>}
+/** `personal`: the value is something the household entered, so it stays as written. */
+function Info({label,value,personal}:{label:string;value:string;personal?:boolean}){const{t}=useI18n();return <div className="info-row"><span>{t(label)}</span>{personal?<b translate="no">{value}</b>:<b>{t(value)}</b>}</div>}
 
 export default App;

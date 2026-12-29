@@ -10,9 +10,13 @@
 //
 // Results are cached in memory and in localStorage (per language), so a page that has been
 // translated once shows up translated immediately next time.
+//
+// Household data is never sent or cached: personal values are swapped for tokens first (see
+// personalText.ts), and clearTranslationCache() empties the cache when an account is deleted.
 
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { hasWords, mask, unmask } from "./personalText";
 import type { TranslateResponse } from "../../supabase/functions/_shared/translate.ts";
 
 /** A language's codes for each provider: BCP 47 for the browser, Google's code for the server. */
@@ -131,7 +135,17 @@ async function translateNow(texts: string[], from: MtCodes, to: MtCodes): Promis
 const MAX_CACHE_CHARS = 1_500_000; // per language, well inside localStorage limits
 const caches = new Map<string, Map<string, string>>();
 const saveTimers = new Map<string, number>();
-const storageKey = (lang: string) => `readyca-mt-${lang}`;
+const STORAGE_PREFIX = "readyca-mt-";
+// "v2": earlier caches (readyca-mt-<lang>) could hold household text, so they're removed on load.
+const CURRENT_PREFIX = `${STORAGE_PREFIX}v2-`;
+const storageKey = (lang: string) => `${CURRENT_PREFIX}${lang}`;
+/** Bumped by clearTranslationCache, so results requested before it aren't stored after it. */
+let cacheEpoch = 0;
+
+function removeStored(which: (key: string) => boolean) {
+  try { for (const key of Object.keys(localStorage)) if (key.startsWith(STORAGE_PREFIX) && which(key)) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+removeStored((key) => !key.startsWith(CURRENT_PREFIX));
 
 function cacheFor(lang: string): Map<string, string> {
   let cache = caches.get(lang);
@@ -146,6 +160,7 @@ function cacheFor(lang: string): Map<string, string> {
 function saveSoon(lang: string) {
   window.clearTimeout(saveTimers.get(lang));
   saveTimers.set(lang, window.setTimeout(() => {
+    saveTimers.delete(lang);
     const cache = cacheFor(lang);
     // Drop the oldest entries once the cache gets large (Map keeps insertion order).
     let size = 0;
@@ -157,7 +172,12 @@ function saveSoon(lang: string) {
 
 /** An English → `to` translation that is already cached, or undefined. */
 export function cachedTranslation(text: string, to: MtCodes): string | undefined {
-  return to.server === "en" ? text : cacheFor(to.server).get(text);
+  if (to.server === "en") return text;
+  const masked = mask(text);
+  if (!hasWords(masked)) return text; // only personal values: shown as written
+  const hit = cacheFor(to.server).get(masked.text);
+  // A translation that lost a value can't be used; the English is shown instead.
+  return hit === undefined ? undefined : unmask(hit, masked.values) ?? text;
 }
 
 // ---- Batched, cached translation from English ---------------------------------------------
@@ -175,6 +195,12 @@ const inFlight = new Map<string, Promise<string | null>>();
 export function translateFromEnglish(text: string, to: MtCodes): Promise<string | null> {
   const hit = cachedTranslation(text, to);
   if (hit !== undefined) return Promise.resolve(hit);
+  // From here on only the masked text is used: in the queue, the request, and the cache.
+  const masked = mask(text);
+  return translateMasked(masked.text, to).then((out) => (out === null ? null : unmask(out, masked.values)));
+}
+
+function translateMasked(text: string, to: MtCodes): Promise<string | null> {
   const flightKey = `${to.server}|${text}`;
   const flying = inFlight.get(flightKey);
   if (flying) return flying;
@@ -187,8 +213,24 @@ export function translateFromEnglish(text: string, to: MtCodes): Promise<string 
     queue.items.push({ text, resolve });
   });
   inFlight.set(flightKey, promise);
-  void promise.finally(() => inFlight.delete(flightKey));
+  void promise.finally(() => { if (inFlight.get(flightKey) === promise) inFlight.delete(flightKey); });
   return promise;
+}
+
+/**
+ * Forget every translation, in memory and on this device (all languages). Text still waiting to
+ * be sent is dropped, and answers already on their way are used but not stored. The chosen
+ * language isn't changed.
+ */
+export function clearTranslationCache() {
+  cacheEpoch += 1;
+  for (const timer of saveTimers.values()) window.clearTimeout(timer);
+  saveTimers.clear();
+  for (const queue of queues.values()) { window.clearTimeout(queue.timer); for (const item of queue.items) item.resolve(null); }
+  queues.clear();
+  inFlight.clear();
+  caches.clear();
+  removeStored(() => true);
 }
 
 async function flush(lang: string) {
@@ -203,24 +245,26 @@ async function flush(lang: string) {
     batch.push(item); chars += item.text.length;
   }
   if (batch.length) batches.push(batch);
-  const cache = cacheFor(lang);
+  const epoch = cacheEpoch;
   await Promise.all(batches.map(async (items) => {
     const out = await translateNow(items.map((i) => i.text), ENGLISH, queue.to).catch(() => items.map(() => null));
     items.forEach((item, i) => {
       const t = out[i];
-      if (t) cache.set(item.text, t);
+      if (t && epoch === cacheEpoch) cacheFor(lang).set(item.text, t);
       item.resolve(t ?? null);
     });
   }));
-  saveSoon(lang);
+  if (epoch === cacheEpoch) saveSoon(lang);
 }
 
 /**
  * Translate text the person typed (e.g. an Advisor question) into English. Not cached, since
- * it's the person's own words. Resolves to the original text when no provider can translate.
+ * it's the person's own words, and household values in it are masked. Resolves to the original text when no provider can translate.
  */
 export async function translateToEnglish(text: string, from: MtCodes): Promise<string> {
   if (from.device === "en") return text;
-  const [out] = await translateNow([text], from, ENGLISH).catch(() => [null]);
-  return out ?? text;
+  const masked = mask(text);
+  if (!hasWords(masked)) return text;
+  const [out] = await translateNow([masked.text], from, ENGLISH).catch(() => [null]);
+  return (out ? unmask(out, masked.values) : null) ?? text;
 }
