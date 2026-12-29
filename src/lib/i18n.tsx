@@ -2,10 +2,13 @@
 // including every language Cal OES publishes emergency guidance in.
 //
 // Two layers of translation:
-//   1. Hand-written dictionaries (./translations), keyed by the English text itself, so
+//   1. Dictionaries (./translations), keyed by the English text itself, so
 //      components stay readable (`t("Mark done")`). Placeholders in braces are filled from
 //      `vars`: `t("{done} of {total} tasks done", { done: 3, total: 9 })`. These cover the
-//      menus and key safety messages and work offline in every language.
+//      menus and key safety messages and work offline in every language. Each language has a
+//      small core (./translations/<lang>.ts, always loaded) and a full interface file
+//      (./translations/more/lang-<lang>.json), loaded only when that language is chosen and
+//      kept by the service worker for offline use. The core wins where both have a string.
 //   2. Automatic translation (./autoTranslate.ts + ./machineTranslate.ts) for everything else
 //      on the page: Advisor answers, games, forms, maps. It runs on-device where the browser
 //      supports it, otherwise through the `translate` server function, and leaves the
@@ -77,7 +80,21 @@ export const LANGUAGES: LanguageInfo[] = [
   L("lo", "ລາວ", "Lao", "lo", "lo-LA", "lo", "lo"),
 ];
 
-const DICTIONARIES: Record<Lang, Record<string, string>> = { en: {}, es, zh, "zh-Hant": zhHant, vi, tl, ko, hy, fa, ru, ja, ar, pa, hi, km, hmn, uk, th, lo };
+const CORE: Record<Lang, Record<string, string>> = { en: {}, es, zh, "zh-Hant": zhHant, vi, tl, ko, hy, fa, ru, ja, ar, pa, hi, km, hmn, uk, th, lo };
+/** Core plus, once loaded, the full interface file. */
+const DICTIONARIES: Record<Lang, Record<string, string>> = { ...CORE };
+const FULL = import.meta.glob<Record<string, string>>("./translations/more/lang-*.json", { import: "default" });
+const loaded = new Map<Lang, Promise<void>>([["en", Promise.resolve()]]);
+/** Loads a language's full interface file (once). Never fails: the core still works. */
+export function loadLanguage(lang: Lang): Promise<void> {
+  let p = loaded.get(lang);
+  if (!p) {
+    const load = FULL[`./translations/more/lang-${lang}.json`];
+    p = load ? load().then((full) => { DICTIONARIES[lang] = { ...full, ...CORE[lang] }; }, () => { loaded.delete(lang); }) : Promise.resolve();
+    loaded.set(lang, p);
+  }
+  return p;
+}
 const STORAGE_KEY = "readyca-lang";
 
 /** Locale for dates and numbers in the current language; kept in step by the provider. */
@@ -146,6 +163,14 @@ const I18nContext = createContext<I18n | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(initialLang);
+  // Bumped when a language's full file arrives, so everything re-renders with it.
+  const [full, setFull] = useState<Lang | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadLanguage(lang).then(() => { if (live) setFull(lang); });
+    return () => { live = false; };
+  }, [lang]);
+  const ready = full === lang || lang === "en";
   const setLang = useCallback((next: Lang) => {
     // Called from a click, which lets the browser start downloading an on-device language pack.
     prepareLanguage(LANGUAGES.find((l) => l.code === next)!.mt);
@@ -165,6 +190,8 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     produced.clear();
     if (lang === "en") { setAutoTranslate(null); setMachine("none"); return; }
+    // Wait for the full file, so text it covers isn't sent for machine translation meanwhile.
+    if (!ready) return;
     let live = true;
     const dict = DICTIONARIES[lang];
     const values = new Set(Object.values(dict));
@@ -177,7 +204,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       machine: (text) => translateFromEnglish(text, meta.mt),
     });
     return () => { live = false; };
-  }, [lang, meta.mt]);
+  }, [lang, meta.mt, ready]);
 
   const value = useMemo<I18n>(() => {
     const t = (text: string, vars?: Vars) => {
@@ -202,7 +229,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       },
       month: (m) => new Date(2000, m, 1).toLocaleDateString(meta.locale, { month: "short" }),
     };
-  }, [lang, setLang, meta, machine]);
+  }, [lang, setLang, meta, machine, ready]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

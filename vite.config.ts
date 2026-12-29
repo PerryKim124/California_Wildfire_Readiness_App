@@ -96,14 +96,17 @@ function readyPwa() {
       // Large datasets the saved plan doesn't need: county fire history (Wildfire Risk), the
       // CAL FIRE guidance the AI Readiness Advisor searches, and the product catalog. They load
       // from the network when online.
-      globIgnores: ['**/California_Fire_Incidents-*.js', '**/cleaned_output-*.js', '**/preparedness_products-*.js'],
+      // Language files too: each is cached the first time its language is chosen (below), so
+      // phones don't download all 18.
+      globIgnores: ['**/California_Fire_Incidents-*.js', '**/cleaned_output-*.js', '**/preparedness_products-*.js', '**/lang-*.js'],
       // The main script is about 1.5 MB. Anything bigger than this would be left out silently,
       // so the build fails instead if the app grows past it.
       maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       navigateFallback: 'index.html',
       navigateFallbackDenylist: [/\/api\//],
-      // No runtimeCaching: nothing fetched at run time is ever cached.
-      runtimeCaching: [],
+      // Nothing fetched at run time is cached, except ReadyCA's own language files: once a
+      // language is chosen, its translations work offline. Hashed names keep them current.
+      runtimeCaching: [{ urlPattern: /\/assets\/lang-[\w-]+-[\w-]+\.js$/, handler: 'CacheFirst', options: { cacheName: 'readyca-languages', expiration: { maxEntries: 40 } } }],
       cleanupOutdatedCaches: true,
     },
     devOptions: { enabled: false },

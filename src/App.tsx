@@ -32,6 +32,7 @@ import { useModalFocus } from "./lib/useModalFocus";
 import PageSkeleton from "./components/PageSkeleton";
 import ThemeToggle from "./components/ThemeToggle";
 import GameScene from "./components/GameScene";
+import ContactGraph from "./components/ContactGraph";
 import Landing from "./landing/Landing";
 import { navigate, pathForPage, restoreScroll, currentRoute, useRoute } from "./lib/router";
 import { prefersReducedMotion, setFireEffects, toggleTheme, useFireEffects, useTheme } from "./lib/theme";
@@ -2136,9 +2137,6 @@ function TransportationModule() {
   </div>;
 }
 
-// Communication tree slots: one node per contact type, positioned by the existing node-a..d styles.
-const CONTACT_SLOTS:[ContactKind,string,string,boolean][]=[["Emergency contact","node-a","EC",true],["Out-of-area contact","node-b","OA",true],["School / childcare","node-c","CH",false],["Neighbor","node-d","NB",false]];
-
 function CommunicationModule() {
   const user = useCurrentUser();
   const { profile, update } = useHousehold();
@@ -2151,13 +2149,7 @@ function CommunicationModule() {
   const removeContact=(id:string)=>update(p=>({...p,contacts:p.contacts.filter(c=>c.id!==id)}));
   const hasOutOfArea=profile.contacts.some(c=>c.kind==="Out-of-area contact");
   return <div className="communication-module"><div className="comm-summary"><div><span className="kicker">COMMUNICATION READINESS</span><b>{a.communication}%</b><p>{stress?"Cell service outage simulated. Text, messaging, and radio backups remain available.":a.communication===100?"Your contact network and meeting point are complete.":"Your contact network has gaps. Complete the items below to make sure everyone can reconnect."}</p></div><div className="comm-checklist">{a.commChecks.map(([label,ready])=><span className={ready?"ready":"missing"} key={label}><Icon name={ready?"check":"close"} size={13}/>{label}</span>)}</div></div>
-    <section className="network-builder"><div className="network-head"><div><span className="kicker">COMMUNICATION TREE</span><h3>Your emergency contact network</h3></div><Button variant="secondary" onClick={()=>setAdding("Emergency contact")}>Add Contact</Button></div><div className="network-canvas"><div className="network-lines"/><div className="network-node root-node"><span>{user.initials}</span><b translate="no">{user.firstName}</b><small>Plan owner</small></div>
-      {CONTACT_SLOTS.map(([kind,slot,abbr,recommended])=>{
-        const matches=profile.contacts.filter(c=>c.kind===kind);
-        const first=matches[0];
-        if(!first)return <button className={`network-node ${slot} node-missing`} key={kind} onClick={()=>setAdding(kind)}><span>+</span><b>Add {kind.toLowerCase()}</b><small>{recommended?"Recommended":"Optional"}</small></button>;
-        return <div className={`network-node ${slot}`} key={kind}><span>{abbr}</span><b>{kind}</b><small>{first.name}{first.detail?` · ${first.detail}`:""}{matches.length>1?` +${matches.length-1}`:""}</small></div>;
-      })}</div>
+    <section className="network-builder"><div className="network-head"><div><span className="kicker">COMMUNICATION TREE</span><h3>Your emergency contact network</h3></div><Button variant="secondary" onClick={()=>setAdding("Emergency contact")}>Add Contact</Button></div><ContactGraph profile={profile} ownerName={user.firstName} outage={stress} onAdd={setAdding}/>
       {adding&&<div className="hh-inline"><h4>Add a contact</h4><ContactForm key={adding} kind={adding} submitLabel="Add contact" onSave={addContact} onCancel={()=>setAdding(null)}/></div>}
       {profile.contacts.length>0&&<ul className="hh-list">{profile.contacts.map(c=><li key={c.id}><span className="hh-list-initials">{initials(c.name)}</span><div><b translate="no">{c.name}</b><small>{c.kind}{c.detail?` · ${c.detail}`:""}</small></div><RemoveButton label={`Remove ${c.name}`} onClick={()=>removeContact(c.id)}/></li>)}</ul>}
       <form className="hh-form hh-meeting" onSubmit={e=>{e.preventDefault();update(p=>({...p,meetingPoint:tidy(meetingPoint)}))}}><label className="hh-wide">Emergency meeting point<input value={meetingPoint} maxLength={80} placeholder="e.g. Library parking lot on Main St" onChange={e=>setMeetingPoint(e.target.value)}/></label><FormActions submitLabel={profile.meetingPoint&&tidy(meetingPoint)===profile.meetingPoint?"Saved":"Save meeting point"}/></form>
@@ -3208,6 +3200,11 @@ function Dashboard({ openScore, guide }: { openScore: () => void; guide?: ReactN
   const delta = monthAgo ? readiness.score - monthAgo.score : null;
   const top = readiness.next.slice(0, 4);
   const topGain = readiness.next.slice(0, 3).reduce((s, task) => s + scoreGain(readiness, task), 0);
+  // "What if": tick tasks to preview the score they'd bring, before doing them.
+  const [preview, setPreview] = useState<string[]>([]);
+  const picked = top.filter((task) => preview.includes(task.id));
+  const projected = Math.min(100, readiness.score + picked.reduce((s, task) => s + scoreGain(readiness, task), 0));
+  const togglePreview = (id: string) => setPreview((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const supplies = ALL_RESOURCES.filter((r) => profile.resources[r.name]?.status === "ready").length;
   const longDate = (d: Date) => d.toLocaleDateString(activeLocale, { month: "long", day: "numeric" });
 
@@ -3261,8 +3258,14 @@ function Dashboard({ openScore, guide }: { openScore: () => void; guide?: ReactN
     <div className="lower-grid">
       <section className="card next-card">
         <div className="card-heading"><div><span className="kicker">{t("YOUR NEXT STEPS")}</span><h2>{t(top.length ? "Highest-impact tasks" : "You're all set")}</h2></div>{top.length > 0 && <span className="number-chip">{t("{n} to do", { n: readiness.next.length })}</span>}</div>
-        {top.length ? <ul className="next-list">{top.map((task) => <li key={task.id}>
-          <span className="next-icon"><Icon name={CATEGORY_ICON[task.category]}/></span>
+        {top.length > 0 && <div className={`what-if-bar ${picked.length ? "on" : ""}`}>
+          <div className="wib-track" aria-hidden="true"><i className="now" style={{ width: `${readiness.score}%` }}/><i className="gain" style={{ left: `${readiness.score}%`, width: `${projected - readiness.score}%` }}/></div>
+          <p aria-live="polite">{picked.length
+            ? rich("Finish {these} and you'd be {score}.", { these: <b>{tn(picked.length, "this task", "these {n} tasks")}</b>, score: <b className="wib-score">{t("{n}% ready", { n: projected })}</b> })
+            : t("Tick tasks to see what they'd do for your score.")}</p>
+        </div>}
+        {top.length ? <ul className="next-list">{top.map((task) => <li key={task.id} className={preview.includes(task.id) ? "previewing" : ""}>
+          <button type="button" className="next-icon wib-toggle" aria-pressed={preview.includes(task.id)} aria-label={t("Preview: {task}", { task: t(task.title) })} title={t("Preview what this task adds")} onClick={() => togglePreview(task.id)}><Icon name={preview.includes(task.id) ? "check" : CATEGORY_ICON[task.category]}/></button>
           <div className="next-text"><b>{t(task.title)}</b><small>{t(task.category)} · {time(task.time)} · {t(task.auto ? "Updates automatically" : "You confirm")}</small></div>
           <strong>+{scoreGain(readiness, task)}</strong>
           <TaskAction task={task} compact/>

@@ -19,6 +19,7 @@ import FeatureExplorer from "./FeatureExplorer";
 import HowItWorks from "./HowItWorks";
 import Faq from "./Faq";
 import LiveNow from "./LiveNow";
+import QuickCheck from "./QuickCheck";
 import "../styles/landing.css";
 
 // The fire is its own chunk, so the headline and buttons never wait for it.
@@ -26,7 +27,7 @@ const FireCanvas = lazy(() => import("./FireCanvas"));
 
 const RESOURCES = SOURCES.filter((s) => s.org !== "Data" && s.org !== "CDPH");
 // The page's sections, in order, for the header links and the "you are here" marker.
-const SECTIONS: [string, string][] = [["what", "What it does"], ["how", "How it works"], ["try", "Try it"], ["why", "Why ReadyCA"], ["faq", "FAQ"]];
+const SECTIONS: [string, string][] = [["what", "What it does"], ["check", "Quick check"], ["how", "How it works"], ["try", "Try it"], ["why", "Why ReadyCA"], ["faq", "FAQ"]];
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 export default function Landing({ signedIn, onStart, onSignIn, onExplore }: { signedIn: boolean; onStart: () => void; onSignIn: () => void; onExplore: () => void }) {
@@ -124,6 +125,11 @@ export default function Landing({ signedIn, onStart, onSignIn, onExplore }: { si
       <section id="what" className="act act-what">
         <header><span className="act-kicker">{t("What it does")}</span><h2>{t("Everything your household needs to get ready for wildfire, in one place.")}</h2><p>{t("ReadyCA is a free wildfire preparedness app for California households. It turns official guidance into a plan for your own home, people and pets, and keeps you informed when fire is near.")}</p></header>
         <FeatureExplorer onOpen={(p) => navigate(p)}/>
+      </section>
+
+      <section id="check" className="act act-check">
+        <header><span className="act-kicker">{t("Quick check")}</span><h2>{t("How ready are you right now?")}</h2><p>{t("Six questions, about a minute. See where you stand and what would help most.")}</p></header>
+        <QuickCheck onStart={onStart}/>
       </section>
 
       <section id="how" className="act act-how">

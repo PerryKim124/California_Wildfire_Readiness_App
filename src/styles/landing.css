@@ -357,3 +357,47 @@ section.dawn :focus-visible{outline-color:#17251f}
 .hero-actions .hero-new{flex-basis:100%;margin:0;font-size:15.5px}
 .hero-new button{padding:8px 4px;border:0;background:none;color:inherit;font:inherit;font-weight:750;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .hero-new button:hover{color:var(--fire-gold)}.hero-new button:focus-visible{outline:3px solid var(--fire-gold);outline-offset:2px;border-radius:6px}
+
+/* Quick check: six yes/no questions and a gauge (QuickCheck.tsx). */
+.quick-check{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:clamp(20px,4vw,64px);align-items:start}
+.qc-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.qc-list li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center;padding:14px 16px;border:1.5px solid var(--line);border-radius:14px;background:var(--surface);transition:border-color .25s,background .25s,transform .25s}
+.qc-list li.yes{border-color:var(--green-line);background:color-mix(in srgb,var(--green-2) 55%,var(--surface))}
+.qc-list li.no{border-color:var(--orange-line)}
+.qc-list li:hover{transform:translateX(3px)}
+.qc-list p{margin:0;font-size:16.5px;font-weight:600;color:var(--ink);line-height:1.4}
+.qc-icon{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:var(--surface-2);color:var(--green)}
+.qc-list li.no .qc-icon{color:var(--orange)}
+.qc-answer{display:flex;gap:6px}
+.qc-answer button{display:inline-flex;align-items:center;gap:5px;min-height:40px;padding:8px 14px;border:1.5px solid var(--line-strong);border-radius:999px;background:transparent;color:var(--ink);font:inherit;font-size:14.5px;font-weight:600;cursor:pointer;transition:background .2s,border-color .2s,color .2s,transform .15s}
+.qc-answer button:hover{border-color:var(--green)}
+.qc-answer button:active{transform:scale(.96)}
+.qc-answer button svg{display:none}
+.qc-answer button[aria-pressed="true"]:first-child{background:var(--green-solid);border-color:var(--green-solid);color:#fff}
+.qc-answer button[aria-pressed="true"]:first-child svg{display:block}
+.qc-answer button[aria-pressed="true"]:last-child{background:var(--orange-2);border-color:var(--orange);color:var(--orange-ink)}
+.qc-result{position:sticky;top:90px;display:flex;flex-direction:column;gap:12px;padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+.qc-gauge{position:relative;width:min(100%,230px);margin:0 auto}
+.qc-gauge svg{width:100%;display:block}
+.qc-track,.qc-fill{fill:none;stroke-width:16;stroke-linecap:round}
+.qc-track{stroke:var(--track)}
+.qc-fill{stroke:var(--orange);transition:stroke-dasharray .7s cubic-bezier(.3,1.25,.5,1),stroke .4s}
+.qc-fill.mid{stroke:var(--amber)}.qc-fill.good{stroke:var(--green)}
+.qc-gauge>div{position:absolute;inset:0 0 14% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.qc-gauge b{font-size:44px;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+.qc-gauge span{font-size:14px;color:var(--muted);max-width:140px;margin-top:4px}
+.qc-progress{margin:0;text-align:center;font-size:13.5px;color:var(--muted)}
+.qc-gaps h3{font-size:15px;margin:4px 0 8px}
+.qc-gaps ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.qc-gaps li{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:start;font-size:14.5px;color:var(--ink-2);line-height:1.45;animation:qc-in .35s ease-out}
+.qc-gaps li svg{color:var(--orange);margin-top:2px}
+.qc-gaps small{font-weight:800;color:var(--green)}
+.qc-great{display:flex;gap:8px;margin:0;color:var(--green);font-weight:600}
+.qc-actions{display:flex;flex-wrap:wrap;gap:10px}
+.qc-note{margin:0;font-size:12.5px;color:var(--muted)}
+@keyframes qc-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.quick-check.done .qc-result{border-color:var(--green-line);box-shadow:0 10px 40px -18px var(--green)}
+@media (max-width:900px){.quick-check{grid-template-columns:1fr}.qc-result{position:static}}
+@media (max-width:560px){.qc-list li{grid-template-columns:auto minmax(0,1fr)}.qc-answer{grid-column:1/-1}.qc-answer button{flex:1;justify-content:center}}
+.a11y-reduce-motion .qc-fill,.a11y-reduce-motion .qc-list li{transition:none}.a11y-reduce-motion .qc-gaps li{animation:none}
+@media (prefers-reduced-motion:reduce){.qc-fill,.qc-list li{transition:none}.qc-gaps li{animation:none}}

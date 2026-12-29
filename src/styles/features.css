@@ -131,3 +131,74 @@
 @media (prefers-reduced-motion:reduce){.leave-step,.leave-button{transition:none}}
 /* Wildfire Risk: CAL FIRE incidents sit above the satellite map, full width. */
 .incidents-card{margin-bottom:20px}
+
+/* Communication tree graph (components/ContactGraph.tsx). */
+.contact-graph{position:relative;background-color:var(--surface-2);background-image:radial-gradient(var(--track) 1px,transparent 1px);background-size:16px 16px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:12px}
+.contact-graph svg{display:block;width:100%;height:auto;touch-action:none;user-select:none;-webkit-user-select:none}
+.cg-link{fill:none;stroke:var(--line-strong);stroke-width:1.6;stroke-linecap:round;transition:opacity .25s,stroke .25s,stroke-width .25s}
+.cg-link.branch{stroke-width:2.6;stroke:var(--green-line)}
+.cg-link.family{stroke:var(--green);stroke-width:2.2;opacity:.75}
+.cg-link.care{stroke:var(--blue);stroke-dasharray:5 4}
+.cg-link.meet{stroke:var(--amber);stroke-dasharray:2 5;opacity:.7}
+.cg-link.ghost{stroke:var(--orange-line);stroke-dasharray:3 4}
+.cg-link.lit{stroke-width:3;opacity:1}
+.cg-link.dim{opacity:.16}
+.cg-link.down{stroke:var(--orange);stroke-dasharray:4 6;opacity:.55}
+.cg-link.up{stroke:var(--green);stroke-width:3.2;filter:drop-shadow(0 0 4px var(--green))}
+.cg-pulse{fill:var(--green)}
+.cg-node{cursor:grab;outline:none;transition:opacity .25s}
+.cg-node:active{cursor:grabbing}
+.cg-node.dim{opacity:.3}
+.cg-dot{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.5;transition:stroke-width .2s}
+.cg-node:hover .cg-dot,.cg-node:focus-visible .cg-dot,.cg-node.selected .cg-dot{stroke-width:3}
+.cg-node:focus-visible .cg-dot{stroke:var(--ink)}
+.cg-mark{text-anchor:middle;font-size:11px;font-weight:800;fill:var(--ink);pointer-events:none}
+.cg-label{text-anchor:middle;font-size:11.5px;font-weight:600;fill:var(--muted);paint-order:stroke;stroke:var(--surface-2);stroke-width:3px;pointer-events:none}
+.cg-node.home .cg-dot{fill:var(--green-2);stroke:var(--green)}
+.cg-node.home{color:var(--green)}
+.cg-node.home .cg-mark{font-size:20px;fill:var(--green)}
+.cg-node.home .cg-label,.cg-node.hub .cg-label{fill:var(--ink);font-weight:700}
+.cg-node.person .cg-dot{fill:var(--green-2);stroke:var(--green)}
+.cg-node.hub .cg-dot{fill:var(--surface);stroke:var(--green-line);stroke-width:2.5}
+.cg-node.hub .cg-mark{font-size:10px;fill:var(--green)}
+.cg-node.caregiver .cg-dot{fill:var(--blue-2);stroke:var(--blue)}
+.cg-node.meet .cg-dot{fill:var(--amber-2);stroke:var(--amber)}
+.cg-node.ghost .cg-dot{fill:var(--orange-2);stroke:var(--orange);stroke-dasharray:3 3}
+.cg-node.ghost .cg-mark,.cg-node.ghost .cg-label{fill:var(--orange)}
+.cg-node.selected{color:var(--green)}
+.cg-halo{pointer-events:none}
+.contact-graph svg.outage .cg-node.home .cg-dot{stroke:var(--orange)}
+.cg-legend{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 14px;font-size:12px;color:var(--muted)}
+.cg-legend span{display:inline-flex;align-items:center;gap:6px}
+.cg-legend i{display:inline-block;width:18px;height:0;border-top:2.5px solid var(--green)}
+.cg-legend i.contact{border-color:var(--green-line)}
+.cg-legend i.care{border-top-style:dashed;border-color:var(--blue)}
+.cg-legend i.meet{border-top-style:dotted;border-color:var(--amber)}
+.cg-legend i.down{border-top-style:dashed;border-color:var(--orange)}
+.cg-legend .cg-hint{margin-inline-start:auto;font-style:italic}
+.cg-detail{position:absolute;top:10px;inset-inline-end:10px;max-width:250px;display:flex;flex-direction:column;gap:3px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 30px 10px 12px;box-shadow:var(--shadow-1);font-size:13px;animation:cg-in .18s ease-out}
+.cg-detail span,.cg-detail small{color:var(--muted)}
+.cg-detail a{color:var(--green);font-weight:600;overflow-wrap:anywhere}
+.cg-detail .text-button{align-self:flex-start;padding:0;margin-top:2px}
+.cg-close{position:absolute;top:4px;inset-inline-end:6px;border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer;line-height:1;padding:4px}
+@keyframes cg-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@media (max-width:560px){.cg-detail{position:static;max-width:none;margin:0 10px 10px}.cg-legend .cg-hint{margin:0;flex-basis:100%}}
+.a11y-reduce-motion .cg-detail{animation:none}
+
+/* Dashboard "what if": tick next steps to preview the score they'd bring. */
+.what-if-bar{display:flex;flex-direction:column;gap:7px;margin:12px 0 2px;padding:11px 13px;border:1px dashed var(--line-strong);border-radius:12px;transition:border-color .25s,background .25s}
+.what-if-bar.on{border-style:solid;border-color:var(--green-line);background:var(--green-2)}
+.what-if-bar p{margin:0;font-size:13px;color:var(--muted)}
+.what-if-bar.on p{color:var(--ink)}
+.wib-score{color:var(--green)}
+.wib-track{position:relative;height:8px;border-radius:99px;background:var(--track);overflow:hidden}
+.wib-track i{position:absolute;top:0;bottom:0;border-radius:99px}
+.wib-track .now{left:0;background:var(--green-solid)}
+.wib-track .gain{background:repeating-linear-gradient(135deg,var(--green) 0 5px,color-mix(in srgb,var(--green) 55%,transparent) 5px 10px);transition:width .5s cubic-bezier(.3,1.3,.5,1);border-radius:0 99px 99px 0}
+button.wib-toggle{border:1.5px solid transparent;cursor:pointer;padding:0;transition:transform .15s,background .2s,border-color .2s,color .2s}
+button.wib-toggle:hover{border-color:var(--green-line);transform:scale(1.06)}
+button.wib-toggle[aria-pressed="true"]{background:var(--green-solid);color:#fff}
+.next-list li.previewing strong{animation:wib-pop .35s ease-out}
+@keyframes wib-pop{50%{transform:scale(1.35)}}
+.a11y-reduce-motion .wib-track .gain{transition:none}.a11y-reduce-motion .next-list li.previewing strong{animation:none}
+@media (prefers-reduced-motion:reduce){.wib-track .gain{transition:none}.next-list li.previewing strong{animation:none}}
