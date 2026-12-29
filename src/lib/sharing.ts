@@ -103,7 +103,10 @@ export const clearPendingInvite = () => { try { localStorage.removeItem(PENDING)
 // ---- which household this device shows, per account ----------------------------------
 // Stored whole, so the right household loads first after a reload; the list from the server then
 // corrects the role or name, or switches back if access was removed.
-const choiceKey = (userId: string) => `readyca-household-${userId}`;
+const CHOICE_PREFIX = "readyca-household-";
+const choiceKey = (userId: string) => `${CHOICE_PREFIX}${userId}`;
+/** Whether a localStorage key is another account's saved choice (any account's, for a guest). */
+export const isOthersChoice = (key: string, userId?: string) => key.startsWith(CHOICE_PREFIX) && (!userId || key !== choiceKey(userId));
 export function savedChoice(userId: string): SharedHousehold | null {
   try {
     const v = JSON.parse(localStorage.getItem(choiceKey(userId)) ?? "null");
