@@ -16,6 +16,7 @@
 
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { deviceKey } from "./deviceStorage";
 import { hasWords, mask, unmask } from "./personalText";
 import type { TranslateResponse } from "../../supabase/functions/_shared/translate.ts";
 
@@ -135,7 +136,7 @@ async function translateNow(texts: string[], from: MtCodes, to: MtCodes): Promis
 const MAX_CACHE_CHARS = 1_500_000; // per language, well inside localStorage limits
 const caches = new Map<string, Map<string, string>>();
 const saveTimers = new Map<string, number>();
-const STORAGE_PREFIX = "readyca-mt-";
+const STORAGE_PREFIX = deviceKey("translations");
 // "v2": earlier caches (readyca-mt-<lang>) could hold household text, so they're removed on load.
 const CURRENT_PREFIX = `${STORAGE_PREFIX}v2-`;
 const storageKey = (lang: string) => `${CURRENT_PREFIX}${lang}`;

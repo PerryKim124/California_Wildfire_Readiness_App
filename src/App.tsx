@@ -10,7 +10,7 @@ import {
   MAX_EVAC_PLANS, activeEvacPlan, analyzeHousehold, countyLabel, demoProfile, emptyProfile, initials, loadHousehold, locationLong, locationShort, memberLabel, newEvacPlan, newId, newPet, petScore, plural, saveHousehold, savedEvacPlans, useHousehold,
   type Contact, type ContactKind, type EvacPlan, type EvacuationMap as EvacuationState, type HouseholdProfile, type MapPlace, type Member, type MemberType, type Pet, type ResourceStatus, type SaveState, type SavedRoute, type Vehicle,
 } from "./lib/household";
-import { OFFLINE_SAVE_ERROR } from "./lib/household";
+import { NO_EDIT_ACCESS, OFFLINE_SAVE_ERROR } from "./lib/household";
 import { ADVISOR_QUESTIONS, type AdvisorContext } from "./lib/advisor";
 import { MENU_SUGGESTIONS, actionKey, newConversation, respondToAction, respondToText, type Action, type ConversationState, type Reply, type Suggestion } from "./lib/advisorEngine";
 import { loadKnowledge, type Block, type KnowledgeBase } from "./lib/calfireKnowledge";
@@ -49,13 +49,14 @@ import MapBoundary from "./MapBoundary";
 import { KIND_LABEL, getCaliforniaFires, isThreat, type FireDetection } from "./lib/firms";
 import { ALERT_ACTIONS, forecastPage, getWeatherAlerts, type WeatherAlert } from "./lib/nwsAlerts";
 import { PERISHABLE, SOON_DAYS, daysUntil, expiringItems, normalizeExpiry } from "./lib/expiry";
-import { NOT_SET_UP, SharingContext, acceptInvite, captureInvite, clearPendingInvite, createInvite, inviteLink, isOthersChoice, myHouseholdPeople, myInvites, pendingInvite, removeMembership, revokeInvite, saveChoice, savedChoice, setPersonRole, sharedWithMe, useSharing, type Access, type HouseholdPerson, type Invite, type SharedHousehold } from "./lib/sharing";
+import { NOT_SET_UP, SharingContext, acceptInvite, captureInvite, clearPendingInvite, createInvite, inviteLink, myHouseholdPeople, myInvites, pendingInvite, removeMembership, revokeInvite, saveChoice, savedChoice, setPersonRole, sharedWithMe, useSharing, type Access, type HouseholdPerson, type Invite, type SharedHousehold } from "./lib/sharing";
 import { getIncidents, type Incident } from "./lib/calfire";
 import { aqiLevel, getAirQuality, type AirQuality } from "./lib/airQuality";
 import { getWind, groupFires, headlineFire, windEffect, LIGHT_WIND_MPH, type FireGroup, type WindEffect, type WindReading, type WindResult } from "./lib/wind";
 import { ZONE_CHECK_MS, getHomeZone, getZoneStatus, parseZone, zoneCode, zonePlaceKey, zoneUrl, type ActiveZone, type HomeZone, type ZoneStatus } from "./lib/evacZone";
 import { compassPoint, describePoint, directionTo, directionsUrl, milesBetween, nearestFireToLine, planRoutes, searchPlaces, simplifyLine, toMiles, type Route, type RoutePlan } from "./lib/geo";
 import { activeLocale, useI18n } from "./lib/i18n";
+import { clearDeviceData, deviceKey, exportDeviceData } from "./lib/deviceStorage";
 import { clearTranslationCache } from "./lib/machineTranslate";
 import { householdValues, rememberPersonal, roadsIn } from "./lib/personalText";
 import { ALERT_CHANNELS, BACKUP_TARGET_HOURS, BASE_MINUTES, DEVICES, MED_CHECKS, MED_GOAL_DAYS, MED_MIN_DAYS, NEEDS, TRANSPORT, analyzeAccess, deviceInfo, isEmail, isStale, needInfo, patchPersonAccess, personAccess, sameEmail, suggestNeeds, type AbilityNeed, type AccessAnalysis, type AccessPerson, type AccessPlan, type Caregiver, type DeviceKind, type MedicalDevice, type Medication, type PersonAccessPatch, type TransportMode } from "./lib/accessibility";
@@ -185,6 +186,23 @@ function App() {
     return run;
   };
 
+  // Households whose edits the server refused. They stay view-only until the page is reloaded, even
+  // if the list says "editor", so automatic saves can't keep retrying.
+  const refusedEdits = useRef(new Set<string>());
+  const usableRole = (h: SharedHousehold): SharedHousehold => (refusedEdits.current.has(h.ownerId) ? { ...h, role: "viewer" } : h);
+  /** The server refused an edit to a shared household. Show it as it's really saved, view-only,
+   *  instead of leaving edits on screen that its owner will never see. */
+  const undoRefusedEdit = (id: string) => {
+    refusedEdits.current.add(id);
+    const v = viewingRef.current;
+    if (!v || v.ownerId !== id) return;
+    const viewOnly = usableRole(v);
+    householdDirty.current = false; pendingSave.current = null;
+    viewingRef.current = viewOnly; setViewing(viewOnly);
+    setShareNotice({ tone: "error", text: NO_EDIT_ACCESS });
+    setLoadAttempt((n) => n + 1);
+  };
+
   const flushHousehold = async () => {
     const pending = pendingSave.current;
     if (!pending) return;
@@ -198,6 +216,7 @@ function App() {
       if (householdOwner.current === pending.userId) { setSaveError(error); setSaveState("offline"); }
       return;
     }
+    if (error === NO_EDIT_ACCESS) { undoRefusedEdit(pending.userId); return; }
     if (!error) { markNetworkOk(); keepOfflineCopy(pending.userId, pending.profile); }
     if (householdOwner.current === pending.userId) { setSaveError(error); setSaveState(error ? "error" : "saved"); }
   };
@@ -215,6 +234,7 @@ function App() {
     const profile = latestHousehold.current;
     pendingSave.current = null; setSaveState("saving");
     const error = await queueSave(hid, profile);
+    if (error === NO_EDIT_ACCESS) { undoRefusedEdit(hid); return error; }
     if (householdOwner.current === hid) {
       if (error && !pendingSave.current) pendingSave.current = { userId: hid, profile };
       if (error === OFFLINE_SAVE_ERROR) markNetworkFailure();
@@ -371,8 +391,12 @@ function App() {
       else if (currentRoute().entry !== "app") navigate("/dashboard", { replace: true });
       else restoreScroll();
     };
-    Promise.all([sharedNow ? Promise.resolve(null) : withTimeout(loadProgress(userId), 12_000).catch(() => null), loadHousehold(hid)]).then(([saved, loaded]) => {
+    Promise.all([sharedNow ? Promise.resolve(null) : withTimeout(loadProgress(userId), 12_000).catch(() => null), loadHousehold(hid),
+      // The role in a shared household comes from the server, before anything can be edited.
+      sharedNow ? withTimeout(sharedWithMe(), 12_000).catch(() => null) : Promise.resolve(null)]).then(([saved, loaded, list]) => {
       if (cancelled) return;
+      const listed = list?.find((x) => x.ownerId === hid);
+      if (listed) { const confirmed = usableRole(listed); saveChoice(userId, confirmed); viewingRef.current = confirmed; setViewing(confirmed); }
       if (sharedNow && !loaded.error && !loaded.profile) {
         // Not shared with this account anymore (or sharing was turned off): back to your own.
         setShareNotice({ tone: "error", text: "That household isn't shared with you anymore, so your own household is shown." });
@@ -418,8 +442,9 @@ function App() {
   useEffect(() => {
     if (!userId || offlineCopy || !supabase) { setSharedList([]); return; }
     let cancelled = false;
-    sharedWithMe().then((list) => {
+    sharedWithMe().then((all) => {
       if (cancelled) return;
+      const list = all.map(usableRole);
       setSharedList(list);
       const v = viewingRef.current;
       const now = v && list.find((x) => x.ownerId === v.ownerId);
@@ -803,7 +828,7 @@ type LeaveTime = 5 | 15 | 30;
  *  shown as written, never translated. */
 type LeaveText = { text: string; vars?: Record<string, string> };
 type LeaveStep = LeaveText & { id: string; group: "people" | "grab" | "more" | "home"; detail?: LeaveText[]; min: LeaveTime };
-const LEAVE_KEY = "readyca-leave-now";
+const LEAVE_KEY = deviceKey("leaveNow");
 const LEAVE_GROUPS: [LeaveStep["group"], string][] = [["people", "Everyone out"], ["grab", "Grab these"], ["more", "If you have a few more minutes"], ["home", "Protect your home, only if there's time"]];
 const HOME_STEPS = [
   "Close all windows and doors, but leave them unlocked.",
@@ -2541,12 +2566,12 @@ type GameStats={best:Record<string,number>;plays:Record<string,number>;daily:{la
 const GAME_STATS_DEFAULT:GameStats={best:{},plays:{},daily:{last:null,streak:0,bestStreak:0,scores:{}}};
 function loadGameStats():GameStats{
   try{
-    const saved=JSON.parse(localStorage.getItem("readyca-game-stats")??"null");
+    const saved=JSON.parse(localStorage.getItem(deviceKey("gameStats"))??"null");
     if(saved)return{...GAME_STATS_DEFAULT,...saved,daily:{...GAME_STATS_DEFAULT.daily,...saved.daily}};
-    return{...GAME_STATS_DEFAULT,best:JSON.parse(localStorage.getItem("readyca-game-best")??"{}")}; // older best-score format
+    return{...GAME_STATS_DEFAULT,best:JSON.parse(localStorage.getItem(deviceKey("gameBest"))??"{}")}; // older best-score format
   }catch{return GAME_STATS_DEFAULT}
 }
-function saveGameStats(s:GameStats){try{localStorage.setItem("readyca-game-stats",JSON.stringify(s))}catch{/* optional */}}
+function saveGameStats(s:GameStats){try{localStorage.setItem(deviceKey("gameStats"),JSON.stringify(s))}catch{/* optional */}}
 
 function GameResult({score,total,onReplay,replayLabel="New round",children,extra}:{score:number;total:number;onReplay:()=>void;replayLabel?:string;children?:ReactNode;extra?:ReactNode}) {
   const pct=Math.round(score/total*100);
@@ -3071,7 +3096,7 @@ type Notice = { id: string; tone: "critical" | "action" | "info"; icon: IconName
 
 // Read state is kept per account on this device, so the bell only shows what's new.
 const readStore = {
-  key: (user: string) => `readyca-read-${user}`,
+  key: (user: string) => deviceKey("readNotices", user),
   get(user: string): string[] { try { return JSON.parse(localStorage.getItem(this.key(user)) ?? "[]"); } catch { return []; } },
   set(user: string, ids: string[]) { try { localStorage.setItem(this.key(user), JSON.stringify(ids.slice(-200))); } catch { /* storage unavailable */ } window.dispatchEvent(new Event("readyca-read")); },
 };
@@ -3556,8 +3581,8 @@ function Progress() {
 type AlertPrefs = { flash: boolean; vibrate: boolean; sound: boolean; tone: "low" | "high"; speak: boolean; repeat: boolean; autoFire: boolean };
 const ALERT_PREFS_DEFAULT: AlertPrefs = { flash: true, vibrate: true, sound: true, tone: "low", speak: true, repeat: true, autoFire: false };
 const alertPrefStore = {
-  get(): AlertPrefs { try { return { ...ALERT_PREFS_DEFAULT, ...JSON.parse(localStorage.getItem("readyca-alert-prefs") ?? "{}") }; } catch { return ALERT_PREFS_DEFAULT; } },
-  set(v: AlertPrefs) { try { localStorage.setItem("readyca-alert-prefs", JSON.stringify(v)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event("readyca-alert-prefs")); },
+  get(): AlertPrefs { try { return { ...ALERT_PREFS_DEFAULT, ...JSON.parse(localStorage.getItem(deviceKey("alertPrefs")) ?? "{}") }; } catch { return ALERT_PREFS_DEFAULT; } },
+  set(v: AlertPrefs) { try { localStorage.setItem(deviceKey("alertPrefs"), JSON.stringify(v)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event("readyca-alert-prefs")); },
 };
 function useAlertPrefs(): [AlertPrefs, (v: AlertPrefs) => void] {
   const [v, setV] = useState(alertPrefStore.get);
@@ -3566,8 +3591,8 @@ function useAlertPrefs(): [AlertPrefs, (v: AlertPrefs) => void] {
 }
 // Automatic alerts already shown on this device, so a nearby fire alerts once a day, not on every page load.
 const alertedStore = {
-  has(id: string) { try { return (JSON.parse(localStorage.getItem("readyca-alerted") ?? "[]") as string[]).includes(id); } catch { return false; } },
-  add(id: string) { try { const ids = JSON.parse(localStorage.getItem("readyca-alerted") ?? "[]") as string[]; localStorage.setItem("readyca-alerted", JSON.stringify([...ids, id].slice(-50))); } catch { /* storage unavailable */ } },
+  has(id: string) { try { return (JSON.parse(localStorage.getItem(deviceKey("alerted")) ?? "[]") as string[]).includes(id); } catch { return false; } },
+  add(id: string) { try { const ids = JSON.parse(localStorage.getItem(deviceKey("alerted")) ?? "[]") as string[]; localStorage.setItem(deviceKey("alerted"), JSON.stringify([...ids, id].slice(-50))); } catch { /* storage unavailable */ } },
 };
 
 type SensoryAlert = { title: string; copy: string; test?: boolean; page?: string };
@@ -4068,8 +4093,8 @@ function VitalMedications({ plan, people, setAccess }: AccessCtx) {
 type A11y = { text: "standard" | "large" | "larger"; reduceMotion: boolean; highContrast: boolean };
 const A11Y_DEFAULT: A11y = { text: "standard", reduceMotion: false, highContrast: false };
 const a11yStore = {
-  get(): A11y { try { return { ...A11Y_DEFAULT, ...JSON.parse(localStorage.getItem("readyca-a11y") ?? "{}") }; } catch { return A11Y_DEFAULT; } },
-  set(v: A11y) { try { localStorage.setItem("readyca-a11y", JSON.stringify(v)); } catch { /* storage unavailable */ } applyA11y(v); window.dispatchEvent(new Event("readyca-a11y")); },
+  get(): A11y { try { return { ...A11Y_DEFAULT, ...JSON.parse(localStorage.getItem(deviceKey("a11y")) ?? "{}") }; } catch { return A11Y_DEFAULT; } },
+  set(v: A11y) { try { localStorage.setItem(deviceKey("a11y"), JSON.stringify(v)); } catch { /* storage unavailable */ } applyA11y(v); window.dispatchEvent(new Event("readyca-a11y")); },
 };
 function applyA11y(v: A11y) {
   const c = document.documentElement.classList;
@@ -4093,27 +4118,10 @@ function SettingsSection({ icon, title, copy, children, id }: { icon: IconName; 
   return <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}><header><span className="settings-icon"><Icon name={icon}/></span><div><h2 id={`${id}-title`}>{t(title)}</h2><p>{t(copy)}</p></div></header><div className="settings-body">{children}</div></section>;
 }
 
-// What ReadyCA keeps in this browser, leaving out other accounts' entries, the
-// translation cache, and the offline copy of the plan (it repeats the household).
-function deviceData(userId?: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  try {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith("readyca-") || key.startsWith("readyca-mt-") || key === "readyca-offline-plan") continue;
-      if (key.startsWith("readyca-read-") && key !== readStore.key(userId ?? "guest")) continue;
-      if (isOthersChoice(key, userId)) continue; // names a household owner and their email
-      const value = localStorage.getItem(key) ?? "";
-      try { out[key] = JSON.parse(value); } catch { out[key] = value; }
-    }
-  } catch { /* storage unavailable */ }
-  return out;
-}
 /** Removes personal records after an account is deleted. Display settings stay, like language and theme. */
 function clearAccountFromDevice(userId: string) {
-  try { for (const key of [readStore.key(userId), "readyca-offline-plan", "readyca-alerted", "readyca-game-stats", "readyca-game-best", LEAVE_KEY]) localStorage.removeItem(key); } catch { /* storage unavailable */ }
-  saveChoice(userId, null); // names the owner of a household shared with this account
-  clearPendingInvite();
-  clearTranslationCache();
+  clearDeviceData(userId); // what goes is decided per key in lib/deviceStorage.ts
+  clearTranslationCache(); // also in memory
 }
 
 function AccountSettings({ onSignIn, onSignOut }: { onSignIn: () => void; onSignOut: () => void }) {
@@ -4268,7 +4276,7 @@ function Settings({ userId, onSignIn, onSignOut, onDeleteAccount }: { userId?: s
   const download = async () => {
     // The score summary saved next to the household, and what's kept only on this device.
     const progress = userId ? await loadProgress(userId) : null;
-    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((task) => task.done).map((task) => ({ id: task.id, title: task.title, doneAt: task.doneAt })) }, household: profile, savedProgress: progress, thisDevice: deviceData(userId) };
+    const data = { exportedAt: new Date().toISOString(), account: user.signedIn ? { name: user.name, email: user.email } : null, readiness: { score: readiness.score, band: readiness.band.label, tasksDone: readiness.tasks.filter((task) => task.done).map((task) => ({ id: task.id, title: task.title, doneAt: task.doneAt })) }, household: profile, savedProgress: progress, thisDevice: exportDeviceData(userId) };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `readyca-household-${todayISO()}.json` });
     document.body.appendChild(a); a.click(); a.remove();

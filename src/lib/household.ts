@@ -394,6 +394,8 @@ export function analyzeHousehold(p: HouseholdProfile): HouseholdAnalysis {
 
 /** Saving failed because the server couldn't be reached; the changes are still waiting to be saved. */
 export const OFFLINE_SAVE_ERROR = "You're offline. Your latest changes aren't saved yet.";
+/** The server refused a save to a shared household: this account may not edit it (anymore). */
+export const NO_EDIT_ACCESS = "You can't change this household anymore. Ask its owner for edit access.";
 const LOAD_TIMEOUT_MS = 10_000, SAVE_TIMEOUT_MS = 15_000;
 
 // `offline` is true only when the server couldn't be reached (no connection, or no answer in
@@ -433,7 +435,7 @@ export async function saveHousehold(householdId: string, profile: HouseholdProfi
       if (error) console.error("Could not save shared household:", error.message);
       if (error && status === 0) return OFFLINE_SAVE_ERROR;
       if (error) return error.message;
-      return data?.length ? null : "You can't change this household anymore. Ask its owner for edit access.";
+      return data?.length ? null : NO_EDIT_ACCESS;
     }
     // CHANGE 11: Normalize on write as well as on read, so each profile is upgraded the next
     // time its owner edits it.

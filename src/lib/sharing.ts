@@ -3,6 +3,7 @@
 
 import { createContext, useContext } from "react";
 import { supabase } from "./supabase";
+import { deviceKey } from "./deviceStorage";
 import { appRoot } from "./router";
 
 export type Access = "viewer" | "editor";
@@ -76,7 +77,7 @@ export async function acceptInvite(code: string): Promise<SharedHousehold> {
 
 // ---- invite links -------------------------------------------------------------------
 const CODE = /^[0-9a-f]{32,128}$/;
-const PENDING = "readyca-invite";
+const PENDING = deviceKey("invite");
 const PENDING_MS = 24 * 3_600_000;
 export const inviteLink = (code: string) => `${appRoot()}signin?invite=${code}`;
 /** An invite code from the address bar is kept on this device for a day (so it survives signing up
@@ -103,14 +104,15 @@ export const clearPendingInvite = () => { try { localStorage.removeItem(PENDING)
 // ---- which household this device shows, per account ----------------------------------
 // Stored whole, so the right household loads first after a reload; the list from the server then
 // corrects the role or name, or switches back if access was removed.
-const CHOICE_PREFIX = "readyca-household-";
-const choiceKey = (userId: string) => `${CHOICE_PREFIX}${userId}`;
-/** Whether a localStorage key is another account's saved choice (any account's, for a guest). */
-export const isOthersChoice = (key: string, userId?: string) => key.startsWith(CHOICE_PREFIX) && (!userId || key !== choiceKey(userId));
+//
+// The role isn't trusted from here, since anyone can edit localStorage: a saved choice opens as
+// view-only until households_shared_with_me() confirms the role. That's only for what the screen
+// offers. What protects the owner's plan is the row level security in supabase/sharing.sql.
+const choiceKey = (userId: string) => deviceKey("householdChoice", userId);
 export function savedChoice(userId: string): SharedHousehold | null {
   try {
     const v = JSON.parse(localStorage.getItem(choiceKey(userId)) ?? "null");
-    return v && typeof v.ownerId === "string" && v.ownerId !== userId ? { ownerId: v.ownerId, ownerName: String(v.ownerName ?? ""), ownerEmail: String(v.ownerEmail ?? ""), role: access(v.role) } : null;
+    return v && typeof v.ownerId === "string" && v.ownerId !== userId ? { ownerId: v.ownerId, ownerName: String(v.ownerName ?? ""), ownerEmail: String(v.ownerEmail ?? ""), role: "viewer" } : null;
   } catch { return null; }
 }
 export const saveChoice = (userId: string, h: SharedHousehold | null) => { try { if (h) localStorage.setItem(choiceKey(userId), JSON.stringify(h)); else localStorage.removeItem(choiceKey(userId)); } catch { /* unavailable */ } };

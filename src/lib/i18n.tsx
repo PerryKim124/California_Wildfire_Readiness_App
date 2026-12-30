@@ -17,6 +17,7 @@
 // The choice is a per-device convenience (localStorage), defaulting to the browser's language.
 
 import { Children, Fragment, createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { deviceKey } from "./deviceStorage";
 import { setAutoTranslate } from "./autoTranslate";
 import { cachedTranslation, prepareLanguage, providerFor, translateFromEnglish, translateToEnglish, type MtCodes, type MtProvider } from "./machineTranslate";
 import es from "./translations/es";
@@ -95,7 +96,7 @@ export function loadLanguage(lang: Lang): Promise<void> {
   }
   return p;
 }
-const STORAGE_KEY = "readyca-lang";
+const STORAGE_KEY = deviceKey("lang");
 
 /** Locale for dates and numbers in the current language; kept in step by the provider. */
 export let activeLocale = "en-US";

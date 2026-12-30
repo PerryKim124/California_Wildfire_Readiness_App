@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { deviceKey } from "./deviceStorage";
 import { normalizeProfile, type HouseholdProfile } from "./household";
 
 // A copy of a signed-in household's saved plan, kept on this device so it can be read with no
@@ -15,8 +16,8 @@ import { normalizeProfile, type HouseholdProfile } from "./household";
 
 export type OfflinePlan = { version: 1; userId: string; savedAt: string; profile: HouseholdProfile; name: string };
 
-const KEY = "readyca-offline-plan";
-const ENABLED_KEY = "readyca-offline-enabled";
+const KEY = deviceKey("offlinePlan");
+const ENABLED_KEY = deviceKey("offlineEnabled");
 const CHANGED = "readyca-offline-plan";
 
 let lastWriteFailed = false;
