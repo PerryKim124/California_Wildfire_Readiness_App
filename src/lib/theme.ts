@@ -4,11 +4,12 @@
 
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
+import { deviceKey } from "./deviceStorage";
 
 export type Theme = "day" | "night";
 
-const THEME_KEY = "readyca-theme";
-const FIRE_KEY = "readyca-fire-effects";
+const THEME_KEY = deviceKey("theme");
+const FIRE_KEY = deviceKey("fireEffects");
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
